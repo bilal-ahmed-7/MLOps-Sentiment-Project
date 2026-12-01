@@ -154,8 +154,8 @@ def train_and_evaluate(cfg: dict, params: dict, hp: dict) -> dict:
                    **{f"test_{k}": v for k, v in test_metrics.items()},
                    "inference_ms_per_review": candidate_ms}
         mlflow.log_metrics(metrics)
-        mlflow.log_artifacts(str(MODEL_DIR), "hf_finetuned_files")
-        # This is a real MLflow transformers model artifact, ready to register/serve via BentoML later.
+        # One upload of the weights, as a real MLflow transformers model, ready to register/serve via
+        # BentoML later. (The same files were previously also logged a second time as raw artifacts.)
         mlflow.transformers.log_model(transformers_model={"model": model, "tokenizer": tokenizer},
                                       artifact_path="model")
 

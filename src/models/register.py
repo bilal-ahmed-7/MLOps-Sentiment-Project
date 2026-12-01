@@ -20,10 +20,13 @@ from mlflow.exceptions import MlflowException
 from mlflow.tracking import MlflowClient
 
 from src.models.train import load_params, setup_tracking
+from src.serving.model_loader import DEFAULT_ALIAS, DEFAULT_MODEL_NAME
 
 logger = logging.getLogger(__name__)
-MODEL_NAME = "sentiment-classifier"
-CHAMPION, PREVIOUS = "champion", "previous"
+# The registry name and the champion alias are defined once, in the serving loader, so the code that
+# promotes a model and the code that serves it cannot drift apart.
+MODEL_NAME = DEFAULT_MODEL_NAME
+CHAMPION, PREVIOUS = DEFAULT_ALIAS, "previous"
 
 
 def should_promote(candidate_f1: float, champion_f1: float | None, min_f1: float) -> bool:
