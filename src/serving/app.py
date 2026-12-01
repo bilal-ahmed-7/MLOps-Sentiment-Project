@@ -149,17 +149,20 @@ def create_app(
             metadata=current.metadata,
         )
 
-    @app.post("/predict")
+    @app.route("/predict", methods=["GET", "POST"])
     def predict():
         current = holder["bundle"]
         if current is None:
             return jsonify(error="No model loaded"), 503
-        if not request.is_json:
-            return jsonify(error="Content-Type must be application/json"), 415
-        payload = request.get_json(silent=True)
-        if payload is None:
-            invalid_total.inc()
-            return jsonify(error="Request body must be valid JSON"), 400
+        if request.method == "GET":
+            payload = {"text": request.args.get("text")} if "text" in request.args else {}
+        else:
+            if not request.is_json:
+                return jsonify(error="Content-Type must be application/json"), 415
+            payload = request.get_json(silent=True)
+            if payload is None:
+                invalid_total.inc()
+                return jsonify(error="Request body must be valid JSON"), 400
         try:
             texts = parse_texts(payload)
         except ValidationError as exc:
