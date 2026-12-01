@@ -3,6 +3,7 @@
 Endpoints:
     GET  /health      liveness/readiness (503 if no model is loaded)
     GET  /model-info  model version and metadata
+    GET  /predict     ?text=... (single text)
     POST /predict     {"text": "..."} or {"texts": ["...", "..."]}
     GET  /metrics     Prometheus metrics
 
