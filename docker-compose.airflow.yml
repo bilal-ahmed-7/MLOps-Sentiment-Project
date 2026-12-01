@@ -31,9 +31,11 @@ services:
       KFP_HOST: ${KFP_HOST:-http://host.docker.internal:8081}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://host.docker.internal:5000}
       PYTHONPATH: /opt/airflow/project
+    # Only the user creation may fail harmlessly (the user already exists). A failed migration must
+    # fail this container, so the web server and scheduler never start on an unmigrated database.
     command: >
       bash -c "airflow db migrate &&
-      airflow users create --username airflow --password airflow --firstname Local --lastname Admin --role Admin --email airflow@local.invalid || true"
+      (airflow users create --username airflow --password airflow --firstname Local --lastname Admin --role Admin --email airflow@local.invalid || true)"
     volumes:
       - ./pipelines/airflow/dags:/opt/airflow/dags:ro
       - ./pipelines/kubeflow:/opt/airflow/project/pipelines/kubeflow:ro

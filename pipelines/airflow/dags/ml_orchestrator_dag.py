@@ -3,7 +3,12 @@
 Airflow detects data drift and submits a compiled KFP package. KFP performs the
 data/model work and produces its decision artifact. This DAG never deploys a
 model: BentoML health checks are required before any serving promotion.
+
+kfp lives in its own virtual environment (KFP_PYTHON) because its dependencies conflict with
+Airflow's pinned set; the DAG reaches it only through subprocesses.
 """
+import json
+import logging
 import os
 import subprocess
 from datetime import datetime, timedelta
@@ -11,8 +16,13 @@ from pathlib import Path
 
 from airflow.decorators import dag, task
 
+logger = logging.getLogger(__name__)
+
 PROJECT_DIR = Path("/opt/airflow/project")
 PACKAGE = PROJECT_DIR / "artifacts/sentiment_retraining.yaml"
+REFERENCE_DATA = PROJECT_DIR / "data/processed/train.csv"
+DRIFT_REPORT = PROJECT_DIR / "artifacts/drift_report.json"
+KFP_PYTHON = os.getenv("KFP_PYTHON", "/home/airflow/kfp-venv/bin/python")
 KFP_HOST = os.getenv("KFP_HOST", "http://host.docker.internal:8081")
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://host.docker.internal:5000")
 
@@ -30,44 +40,48 @@ def sentiment_retraining_orchestrator():
     @task.short_circuit
     def detect_drift() -> bool:
         """Continue only if the monitor has enough observations and detects drift."""
+        if not REFERENCE_DATA.exists():
+            logger.warning(
+                "%s is missing, so there is no reference data to compare with. Run `dvc repro` on the host "
+                "(README section 9) and the next run will check drift. Skipping retraining.",
+                REFERENCE_DATA,
+            )
+            return False
         subprocess.run(
-            ["python", "-m", "src.monitoring.monitor", "--output", "artifacts/drift_report.json"],
+            ["python", "-m", "src.monitoring.monitor", "--output", str(DRIFT_REPORT)],
             cwd=PROJECT_DIR,
             check=True,
         )
-        import json
-
-        report = json.loads((PROJECT_DIR / "artifacts/drift_report.json").read_text(encoding="utf-8"))
+        report = json.loads(DRIFT_REPORT.read_text(encoding="utf-8"))
         return report.get("status") == "ok" and bool(report.get("dataset_drift"))
 
     @task
     def compile_pipeline() -> str:
         subprocess.run(
-            ["python", "-m", "pipelines.kubeflow.pipeline_definition", "--output", str(PACKAGE)],
+            [KFP_PYTHON, "-m", "pipelines.kubeflow.pipeline_definition", "--output", str(PACKAGE)],
             cwd=PROJECT_DIR,
             check=True,
         )
         return str(PACKAGE)
 
-    @task
-    def submit_and_wait(package_path: str) -> str:
-        import kfp
-
-        client = kfp.Client(host=KFP_HOST)
-        run = client.create_run_from_pipeline_package(
-            package_path,
-            arguments={"model_family": "baseline", "mlflow_tracking_uri": MLFLOW_TRACKING_URI},
-            experiment_name="sentiment-retraining",
+    # No retries: a failure after submission would otherwise start a second training run in KFP.
+    @task(retries=0)
+    def submit_and_wait(package_path: str) -> None:
+        subprocess.run(
+            [
+                KFP_PYTHON, "-m", "pipelines.kubeflow.submit_run",
+                "--package", package_path,
+                "--host", KFP_HOST,
+                "--mlflow-tracking-uri", MLFLOW_TRACKING_URI,
+            ],
+            cwd=PROJECT_DIR,
+            check=True,
         )
-        completed = client.wait_for_run_completion(run.run_id, timeout=60 * 60)
-        if completed.state != "SUCCEEDED":
-            raise RuntimeError(f"Kubeflow run {run.run_id} finished with state {completed.state}")
-        return run.run_id
 
     drift = detect_drift()
     package = compile_pipeline()
-    submitted = submit_and_wait(package)
-    drift >> submitted
+    submit_and_wait(package)
+    drift >> package  # compile and submit only when drift was detected
 
 
 sentiment_retraining_orchestrator()

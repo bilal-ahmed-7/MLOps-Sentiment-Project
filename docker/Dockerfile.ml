@@ -6,12 +6,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# DVC needs git to identify and use the configured remote.
+# git is used only to record the commit in MLflow runs. The image has no .git directory
+# (see .dockerignore), so DVC is switched to its no-Git mode at runtime by
+# pipelines/kubeflow/components/common.py.
 RUN apt-get update && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+# kfp is installed here, at the version the pipeline is compiled with, so lightweight KFP
+# components do not download it again every time a task starts.
+COPY requirements.txt requirements-orchestration.txt ./
+RUN pip install -r requirements.txt -r requirements-orchestration.txt
 
 COPY configs/ configs/
 COPY dvc.yaml dvc.lock ./
