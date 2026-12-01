@@ -3,6 +3,6 @@ providers:
   - name: Sentiment MLOps
     type: file
     disableDeletion: false
-    allowUiUpdates: true
+    allowUiUpdates: false   # the dashboards directory is mounted read-only, so UI saves would fail
     options:
       path: /var/lib/grafana/dashboards
