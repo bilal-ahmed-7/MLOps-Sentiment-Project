@@ -1,4 +1,5 @@
 # ---- Core project dependencies (Python 3.11 recommended) ----
+# Tests and linting (pytest, ruff) live in requirements-dev.txt, which includes this file.
 
 # Model-affecting packages: pinned IDENTICALLY in requirements.txt, requirements-ci.txt and
 # requirements-api.txt (tests/test_requirements_consistency.py enforces this). The saved
@@ -8,18 +9,17 @@ numpy==2.4.6
 scipy==1.17.1
 joblib==1.6.0
 
-# ---- Other core packages (unpinned for now; see PR notes) ----
-pandas
+# ---- Other core packages ----
+# pandas and mlflow are pinned identically in requirements-ci.txt. The mlflow client must also match
+# the server image tag in docker/Dockerfile.mlflow (tests/test_requirements_consistency.py enforces both).
+pandas==3.1.2
 matplotlib
 pyyaml
 pandera
-pytest
-ruff
 
 # ---- Experiment tracking & data versioning ----
-mlflow
-dvc
-dagshub
+mlflow==3.18.0
+dvc==3.67.1
 
 # ---- Transformers (library comes from PyPI; weights are downloaded separately) ----
 transformers
@@ -32,7 +32,6 @@ torch
 flask
 gunicorn
 prometheus-client
-evidently
 
 # ---- Install these LATER, in their own environment if they conflict ----
 # feast

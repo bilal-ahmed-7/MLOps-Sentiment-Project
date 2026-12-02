@@ -6,6 +6,7 @@ stages:
       - src/data/ingestion.py
       - src/data/validation.py
       - src/features/preprocessing.py
+      - src/features/text_cleaning.py
       - configs/pipeline_config.yaml
     outs:
       - data/processed/train.csv
@@ -20,7 +21,9 @@ stages:
       - data/processed/test.csv
       - src/models/train.py
       - src/models/evaluate.py
+      - src/data/ingestion.py
       - configs/model_params.yaml
+      - configs/pipeline_config.yaml
     outs:
       - artifacts/model.joblib
     metrics:
