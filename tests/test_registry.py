@@ -94,14 +94,20 @@ def test_registration_candidate_prefers_the_trained_run(client, tmp_path, monkey
     assert get_registration_candidate(client) == (trained, 0.91)
 
 
-def test_registration_candidate_falls_back_to_the_tuning_winner_only_when_the_trained_run_is_missing(
-    client, tmp_path, monkeypatch
-):
+def test_registration_candidate_never_silently_switches_to_the_tuning_winner(client, tmp_path, monkeypatch):
+    from src.models.register import get_registration_candidate
+
+    _write_run_files(tmp_path, monkeypatch, "0" * 32, _logged_run())
+    with pytest.raises(RuntimeError, match="--use-tuning-winner"):
+        get_registration_candidate(client)
+
+
+def test_registration_candidate_uses_the_tuning_winner_when_explicitly_allowed(client, tmp_path, monkeypatch):
     from src.models.register import get_registration_candidate
 
     tuned = _logged_run()
     _write_run_files(tmp_path, monkeypatch, "0" * 32, tuned)
-    assert get_registration_candidate(client) == (tuned, 0.88)
+    assert get_registration_candidate(client, allow_tuning_winner=True) == (tuned, 0.88)
 
 
 def test_registration_candidate_fails_clearly_when_no_run_exists(client, tmp_path, monkeypatch):
@@ -109,4 +115,4 @@ def test_registration_candidate_fails_clearly_when_no_run_exists(client, tmp_pat
 
     _write_run_files(tmp_path, monkeypatch, "0" * 32)
     with pytest.raises(RuntimeError, match="No usable MLflow run"):
-        get_registration_candidate(client)
+        get_registration_candidate(client, allow_tuning_winner=True)

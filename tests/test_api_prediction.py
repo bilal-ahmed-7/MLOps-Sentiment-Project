@@ -87,3 +87,11 @@ def test_get_predict_works_without_a_content_type_and_counts_bad_requests():
     assert client.get("/predict").status_code == 400  # no text parameter
     assert client.get("/predict", query_string={"text": "  "}).status_code == 400  # blank text
     assert "input_validation_failures_total 2.0" in client.get("/metrics").get_data(as_text=True)
+
+
+def test_get_predict_never_writes_the_review_text_to_the_logs(caplog):
+    client = create_app(bundle=ModelBundle(model=CountingModel(), version="1", source="test"), load=False).test_client()
+    with caplog.at_level("DEBUG"):
+        client.get("/predict", query_string={"text": "secret-review-words"})
+        client.get("/predict", query_string={"text": " "})
+    assert "secret-review-words" not in caplog.text

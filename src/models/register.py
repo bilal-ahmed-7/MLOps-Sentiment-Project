@@ -67,8 +67,13 @@ def rollback(client: MlflowClient) -> dict:
     return {"decision": "rolled_back", "champion_version": previous.version}
 
 
-def get_registration_candidate(client: MlflowClient) -> tuple[str, float]:
-    """Use the final training run, or the saved tuning winner if that run is unavailable."""
+def get_registration_candidate(client: MlflowClient, allow_tuning_winner: bool = False) -> tuple[str, float]:
+    """The run behind artifacts/model.joblib, or (only when asked) the saved tuning winner.
+
+    The tuning winner is a different model from the one `dvc repro` produced and the API file
+    serves. Registering it silently would make the gate and the champion alias describe a model
+    nobody deploys, so it needs the explicit `--use-tuning-winner` flag.
+    """
     metrics = json.loads(Path("artifacts/metrics.json").read_text(encoding="utf-8"))
     run_id = metrics.get("mlflow_run_id")
     if run_id:
@@ -76,10 +81,16 @@ def get_registration_candidate(client: MlflowClient) -> tuple[str, float]:
             client.get_run(run_id)
             return run_id, float(metrics["val_f1"])
         except MlflowException:
-            logger.warning(
-                "Training run %s is not in the active MLflow store; trying the saved tuning winner.",
-                run_id,
-            )
+            logger.warning("Training run %s is not in the active MLflow store.", run_id)
+        except (KeyError, TypeError, ValueError):
+            logger.warning("artifacts/metrics.json has no usable val_f1.")
+
+    if not allow_tuning_winner:
+        raise RuntimeError(
+            "The training run recorded in artifacts/metrics.json is not in the active MLflow store. "
+            "Run `dvc repro` against this tracking store to train again, or pass --use-tuning-winner "
+            "to register the saved tuning winner instead (a different model from artifacts/model.joblib)."
+        )
 
     best_path = Path("artifacts/best_params.yaml")
     if best_path.exists():
@@ -135,6 +146,10 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--rollback", action="store_true", help="restore the previous champion")
+    parser.add_argument(
+        "--use-tuning-winner", action="store_true",
+        help="if the training run is missing from MLflow, register the saved tuning winner instead",
+    )
     args = parser.parse_args()
 
     params = load_params()
@@ -153,13 +168,11 @@ def main() -> int:
             logger.error("artifacts/metrics.json not found. Run `dvc repro` first.")
             return 1
         try:
-            run_id, val_f1 = get_registration_candidate(client)
+            run_id, val_f1 = get_registration_candidate(client, args.use_tuning_winner)
         except RuntimeError as exc:
             logger.error("%s", exc)
             return 1
-        result = register_and_gate(
-            run_id, val_f1, params["quality_gate"]["min_f1"], client
-        )
+        result = {**register_and_gate(run_id, val_f1, params["quality_gate"]["min_f1"], client), "run_id": run_id}
 
     Path("artifacts").mkdir(exist_ok=True)
     Path("artifacts/registry_decision.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

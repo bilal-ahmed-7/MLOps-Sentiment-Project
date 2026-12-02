@@ -87,6 +87,7 @@ dvc pull
 dvc repro                      # preprocess -> train (see dvc.yaml)
 python -m src.models.tune      # optional: 8-run grid, winner chosen by VALIDATION F1
 python -m src.models.register  # register the last trained model; promote only if it passes the gate and beats the champion
+                                # add --use-tuning-winner only if the trained run is missing from MLflow (registers a different model)
 python -m src.models.register --rollback   # make the previous champion the champion again
 ```
 
