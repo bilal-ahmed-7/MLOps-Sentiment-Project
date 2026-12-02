@@ -70,3 +70,43 @@ def test_registering_same_run_twice_does_not_duplicate(client):
     assert again["decision"] == "already_registered"
     assert again["version"] == first["version"]
     assert len(client.search_model_versions(f"name='{MODEL_NAME}'")) == 1
+
+
+def _write_run_files(tmp_path, monkeypatch, metrics_run_id, tuned_run_id=None):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "artifacts").mkdir(exist_ok=True)
+    (tmp_path / "artifacts/metrics.json").write_text(
+        json.dumps({"mlflow_run_id": metrics_run_id, "val_f1": 0.91}), encoding="utf-8"
+    )
+    if tuned_run_id:
+        (tmp_path / "artifacts/best_params.yaml").write_text(
+            f"selected_run_id: {tuned_run_id}\nval_f1: 0.88\n", encoding="utf-8"
+        )
+
+
+def test_registration_candidate_prefers_the_trained_run(client, tmp_path, monkeypatch):
+    from src.models.register import get_registration_candidate
+
+    trained, tuned = _logged_run(), _logged_run()
+    _write_run_files(tmp_path, monkeypatch, trained, tuned)
+    assert get_registration_candidate(client) == (trained, 0.91)
+
+
+def test_registration_candidate_falls_back_to_the_tuning_winner_only_when_the_trained_run_is_missing(
+    client, tmp_path, monkeypatch
+):
+    from src.models.register import get_registration_candidate
+
+    tuned = _logged_run()
+    _write_run_files(tmp_path, monkeypatch, "0" * 32, tuned)
+    assert get_registration_candidate(client) == (tuned, 0.88)
+
+
+def test_registration_candidate_fails_clearly_when_no_run_exists(client, tmp_path, monkeypatch):
+    from src.models.register import get_registration_candidate
+
+    _write_run_files(tmp_path, monkeypatch, "0" * 32)
+    with pytest.raises(RuntimeError, match="No usable MLflow run"):
+        get_registration_candidate(client)

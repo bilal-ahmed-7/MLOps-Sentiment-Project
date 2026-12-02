@@ -79,3 +79,11 @@ def test_every_kind_of_rejected_prediction_request_is_counted():
     client.post("/predict", data="great film", content_type="text/plain")  # 415
     client.post("/predict", data="x" * 1_100_000, content_type="application/json")  # 413
     assert "input_validation_failures_total 4.0" in client.get("/metrics").get_data(as_text=True)
+
+
+def test_get_predict_works_without_a_content_type_and_counts_bad_requests():
+    client = create_app(bundle=ModelBundle(model=CountingModel(), version="1", source="test"), load=False).test_client()
+    assert client.get("/predict", query_string={"text": "great film"}).status_code == 200
+    assert client.get("/predict").status_code == 400  # no text parameter
+    assert client.get("/predict", query_string={"text": "  "}).status_code == 400  # blank text
+    assert "input_validation_failures_total 2.0" in client.get("/metrics").get_data(as_text=True)

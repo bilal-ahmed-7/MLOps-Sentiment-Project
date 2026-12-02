@@ -143,6 +143,7 @@ python -m src.serving.app
 | --- | --- | --- |
 | GET | `/health` | `200` when a model is loaded, `503` otherwise |
 | GET | `/model-info` | model name, version, source and metadata |
+| GET | `/predict?text=...` | one text in the query string (convenient for quick checks; see the note below) |
 | POST | `/predict` | body `{"text": "..."}` or `{"texts": ["...", "..."]}` |
 | GET | `/metrics` | Prometheus metrics |
 
@@ -153,7 +154,8 @@ Invoke-RestMethod -Uri http://localhost:8000/predict -Method Post `
 
 The response contains `model_version` and a `predictions` list with `label`, `class_id` and `confidence`.
 Limits: at most 10,000 characters per text, 32 texts per request, 1 MB request body. Errors are JSON.
-Review text is never written to the logs.
+Review text is never written to the application logs. A GET request puts the text in the URL, which web servers,
+proxies and gunicorn's own access log (if enabled) may record, so use POST for anything private.
 
 Which model is served is controlled by environment variables (see `src/serving/model_loader.py`):
 `MODEL_SOURCE` (`auto`, `registry` or `file`), `MODEL_PATH`, `MODEL_NAME`, `MODEL_ALIAS`, `MLFLOW_TRACKING_URI`.

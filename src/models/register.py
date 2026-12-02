@@ -67,6 +67,39 @@ def rollback(client: MlflowClient) -> dict:
     return {"decision": "rolled_back", "champion_version": previous.version}
 
 
+def get_registration_candidate(client: MlflowClient) -> tuple[str, float]:
+    """Use the final training run, or the saved tuning winner if that run is unavailable."""
+    metrics = json.loads(Path("artifacts/metrics.json").read_text(encoding="utf-8"))
+    run_id = metrics.get("mlflow_run_id")
+    if run_id:
+        try:
+            client.get_run(run_id)
+            return run_id, float(metrics["val_f1"])
+        except MlflowException:
+            logger.warning(
+                "Training run %s is not in the active MLflow store; trying the saved tuning winner.",
+                run_id,
+            )
+
+    best_path = Path("artifacts/best_params.yaml")
+    if best_path.exists():
+        import yaml
+
+        best = yaml.safe_load(best_path.read_text(encoding="utf-8")) or {}
+        tuned_run_id = best.get("selected_run_id")
+        if tuned_run_id:
+            try:
+                client.get_run(tuned_run_id)
+                return tuned_run_id, float(best["val_f1"])
+            except (MlflowException, KeyError, TypeError, ValueError):
+                logger.warning("Saved tuning winner %s is not available in the active MLflow store.", tuned_run_id)
+
+    raise RuntimeError(
+        "No usable MLflow run was found. Run `dvc repro` to train a model in the active tracking store, "
+        "or run `python -m src.models.tune` to create a tuning winner there."
+    )
+
+
 def register_and_gate(run_id: str, val_f1: float, min_f1: float, client: MlflowClient | None = None) -> dict:
     """Register a trained run as a new model version and promote it only if eligible."""
     client = client or MlflowClient()
@@ -119,9 +152,13 @@ def main() -> int:
         if not metrics_file.exists():
             logger.error("artifacts/metrics.json not found. Run `dvc repro` first.")
             return 1
-        metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
+        try:
+            run_id, val_f1 = get_registration_candidate(client)
+        except RuntimeError as exc:
+            logger.error("%s", exc)
+            return 1
         result = register_and_gate(
-            metrics["mlflow_run_id"], metrics["val_f1"], params["quality_gate"]["min_f1"], client
+            run_id, val_f1, params["quality_gate"]["min_f1"], client
         )
 
     Path("artifacts").mkdir(exist_ok=True)
