@@ -18,6 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+import numpy as np
 from flask import Flask, Response, g, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from werkzeug.exceptions import HTTPException
@@ -33,11 +34,27 @@ LABELS = {0: "negative", 1: "positive"}  # must match label_map in configs/pipel
 MAX_TEXT_CHARS = 10_000
 MAX_BATCH = 32
 MAX_BODY_BYTES = 1_000_000
-MODEL_NAME = "sentiment-classifier"
 
 
 class ValidationError(Exception):
     """The request body is not acceptable (maps to HTTP 400)."""
+
+
+def classify(model, texts: list[str]):
+    """Class ids and confidences from a single model call.
+
+    `predict` followed by `predict_proba` would run the whole model twice (vectorising twice for
+    TF-IDF, a second forward pass for a transformer). The probabilities already contain the answer:
+    the class is the most probable column, mapped through `classes_` when the model has it (an sklearn
+    pipeline) and used as the class id itself otherwise (the Hugging Face wrapper's columns are 0, 1).
+    Models without `predict_proba` still work, just without a confidence.
+    """
+    if not hasattr(model, "predict_proba"):
+        return model.predict(texts), [None] * len(texts)
+    probabilities = np.asarray(model.predict_proba(texts))
+    best = probabilities.argmax(axis=1)
+    classes = getattr(model, "classes_", None)
+    return (best if classes is None else np.asarray(classes)[best]), probabilities.max(axis=1)
 
 
 def parse_texts(payload) -> list[str]:
@@ -122,6 +139,8 @@ def create_app(
 
     @app.errorhandler(HTTPException)
     def handle_http_error(exc):
+        if exc.code == 413:  # request body over MAX_BODY_BYTES: a rejected prediction request like any other
+            invalid_total.inc()
         return jsonify(error=exc.description), exc.code
 
     @app.errorhandler(Exception)
@@ -142,7 +161,7 @@ def create_app(
         if current is None:
             return jsonify(error="No model loaded"), 503
         return jsonify(
-            model_name=MODEL_NAME,
+            model_name=current.name,
             model_version=current.version,
             source=current.source,
             labels={str(k): v for k, v in LABELS.items()},
@@ -159,6 +178,7 @@ def create_app(
             payload = {"text": request.args.get("text")} if "text" in request.args else {}
         else:
             if not request.is_json:
+                invalid_total.inc()
                 return jsonify(error="Content-Type must be application/json"), 415
             payload = request.get_json(silent=True)
             if payload is None:
@@ -173,12 +193,7 @@ def create_app(
         for item in texts:
             text_length.observe(len(item))
         cleaned = [clean_text(item) for item in texts]  # same cleaning as training
-        model = current.model
-        class_ids = model.predict(cleaned)
-        if hasattr(model, "predict_proba"):
-            confidences = model.predict_proba(cleaned).max(axis=1)
-        else:
-            confidences = [None] * len(cleaned)
+        class_ids, confidences = classify(current.model, cleaned)
 
         results = []
         for class_id, confidence in zip(class_ids, confidences):

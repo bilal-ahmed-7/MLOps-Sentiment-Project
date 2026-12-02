@@ -42,6 +42,8 @@ def post(url: str, payload) -> int:
             return response.status
     except urllib.error.HTTPError as exc:
         return exc.code
+    except (urllib.error.URLError, TimeoutError):  # API not running or not reachable
+        return 0
 
 
 def main() -> int:
@@ -56,6 +58,8 @@ def main() -> int:
     statuses = Counter(post(args.url, {"text": text}) for text in texts)
     statuses.update(post(args.url, {"text": ""}) for _ in range(args.invalid))
     print(f"mode={args.mode} sent={sum(statuses.values())} status codes: {dict(statuses)}")
+    if statuses.get(0):
+        print(f"{statuses[0]} request(s) got no response (status code 0). Is the API running at {args.url}?")
     return 0 if statuses.get(200) else 1
 
 

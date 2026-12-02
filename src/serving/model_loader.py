@@ -34,6 +34,7 @@ class ModelBundle:
     source: str  # "registry" or "file"
     metadata: dict = field(default_factory=dict)
     loaded_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    name: str = DEFAULT_MODEL_NAME  # the registry name for a registry model; the default for a saved file
 
 
 def load_from_file(path: str = DEFAULT_MODEL_PATH) -> ModelBundle:
@@ -58,13 +59,17 @@ def load_from_registry(
 
     mlflow.set_tracking_uri(tracking_uri or os.getenv("MLFLOW_TRACKING_URI", DEFAULT_TRACKING_URI))
     version = mlflow.MlflowClient().get_model_version_by_alias(name, alias)
-    model = mlflow.sklearn.load_model(f"models:/{name}@{alias}")
+    # Load by the version just resolved, not by the alias again: if a promotion happened between the
+    # two lookups, the bundle would otherwise hold one model but report another model's version.
+    model = mlflow.sklearn.load_model(f"models:/{name}/{version.version}")
     metadata = {
         "val_f1": version.tags.get("val_f1"),
         "source_run_id": version.tags.get("source_run_id"),
         "alias": alias,
     }
-    return ModelBundle(model=model, version=str(version.version), source="registry", metadata=metadata)
+    return ModelBundle(
+        model=model, version=str(version.version), source="registry", metadata=metadata, name=name
+    )
 
 
 def load_model_bundle() -> ModelBundle:

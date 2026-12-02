@@ -31,7 +31,7 @@ jobs:
         run: pip install -r requirements-ci.txt
 
       - name: Lint (ruff)
-        run: ruff check src tests
+        run: ruff check src tests pipelines feature_store
 
       - name: Unit, data, model, API and integration tests
         run: python -m pytest -v
@@ -47,6 +47,35 @@ jobs:
         run: |
           pip install bandit
           bandit -r src -ll
+
+  orchestration:
+    name: Airflow DAG and Kubeflow pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Airflow's tested package set for the release pinned in docker/Dockerfile.airflow.
+      AIRFLOW_CONSTRAINTS: https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.11.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Same layout as docker/Dockerfile.airflow: Airflow plus the drift monitor's packages under
+      # its constraints file, and kfp in a separate environment because their dependencies conflict.
+      - name: Install Airflow and the drift monitor packages
+        run: pip install "apache-airflow[pandas]==2.10.5" scipy prometheus-client pytest --constraint "$AIRFLOW_CONSTRAINTS"
+
+      - name: Install kfp in its own environment
+        run: |
+          python -m venv "$RUNNER_TEMP/kfp-venv"
+          "$RUNNER_TEMP/kfp-venv/bin/pip" install -r requirements-orchestration.txt
+
+      - name: Orchestration tests (DAG structure, pipeline compile, wiring)
+        env:
+          KFP_PYTHON: ${{ runner.temp }}/kfp-venv/bin/python
+        run: python -m pytest tests/test_orchestration.py -v -rs
 
   docker:
     name: Build, smoke-test and publish the image
@@ -68,7 +97,7 @@ jobs:
           DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
           DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
         run: |
-          pip install dvc
+          pip install dvc==3.67.1
           dvc remote modify origin --local auth basic
           dvc remote modify origin --local user "$DAGSHUB_USER"
           dvc remote modify origin --local password "$DAGSHUB_TOKEN"

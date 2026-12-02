@@ -19,7 +19,6 @@ from pathlib import Path
 import pandas as pd
 from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
 from scipy.stats import ks_2samp
-from sklearn.metrics import accuracy_score, f1_score
 
 from src.features.text_features import FEATURE_NAMES, extract_features
 
@@ -85,7 +84,11 @@ def prediction_summary(predictions: pd.DataFrame) -> dict:
 
 def labeled_performance(predictions: pd.DataFrame, labels: pd.DataFrame) -> dict:
     """Accuracy/F1 on predictions whose ground truth is known (labels need prediction_id, label)."""
-    merged = predictions.merge(labels, on="prediction_id", suffixes=("_pred", "_true"))
+    # Imported here so the drift check itself needs only pandas, scipy and prometheus_client:
+    # the Airflow image runs it and does not ship scikit-learn.
+    from sklearn.metrics import accuracy_score, f1_score
+
+    merged =predictions.merge(labels, on="prediction_id", suffixes=("_pred", "_true"))
     if merged.empty:
         return {"labeled_rows": 0}
 

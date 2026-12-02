@@ -2,7 +2,8 @@
 
 Sentiment analysis and text classification (IMDB movie reviews) with an end-to-end MLOps workflow:
 data validation, a reproducible DVC pipeline, MLflow tracking and a gated model registry, a
-Flask prediction API with Prometheus metrics, Docker, and GitHub Actions CI.
+Flask prediction API with Prometheus metrics, Prometheus/Grafana monitoring with drift checks, Docker,
+GitHub Actions CI, and drift-gated retraining orchestrated by Airflow and Kubeflow Pipelines.
 
 - GitHub: `bilal-ahmed-7/MLOps-Sentiment-Project`
 - DVC remote and MLflow on DagsHub: `bilal-ahmed-7/Mlops-sentiment-project`
@@ -18,10 +19,11 @@ Flask prediction API with Prometheus metrics, Docker, and GitHub Actions CI.
 | Flask API (`/health`, `/model-info`, `/predict`, `/metrics`) | Done |
 | Docker image, Docker Compose (API + MLflow + PostgreSQL) | Done |
 | GitHub Actions CI (lint, tests, security reports, image build and publish) | Done |
-| Prometheus/Grafana dashboards and alerts, drift checks | Planned (placeholders in `monitoring/`, `src/monitoring/`) |
-| Airflow DAG, Kubeflow pipeline, retraining loop | Planned (placeholders in `pipelines/`) |
+| Prometheus and Grafana dashboard, alert rules, KS-test drift monitor | Done (section 7) |
+| Airflow DAG and Kubeflow pipeline: drift check, then retraining, gated by the same quality gate | Done for the local stack (section 9); not run against a cluster in CI |
+| Hugging Face DistilBERT: evaluation and fine-tuning as a challenger (never auto-promoted) | Done (section 5) |
 | Kubernetes manifests, AWS-style deployment | Planned (placeholders in `k8s/`, `.github/workflows/deploy.yml`) |
-| Feast feature store, BentoML service, Hugging Face (DistilBERT) model | Planned (placeholders in `feature_store/`, `src/serving/`) |
+| Feast feature store, BentoML service | Planned (placeholders in `feature_store/`, `src/serving/bentoml_service.py`) |
 | Final report | Skeleton in `REPORT.md` |
 
 Files marked "Placeholder" in their first line are intentionally empty for now.
@@ -33,12 +35,16 @@ configs/        pipeline_config.yaml (data, labels, split) and model_params.yaml
 data/           raw/ and processed/ (managed by DVC, not committed to Git)
 src/data/       ingestion and Pandera validation
 src/features/   text cleaning (shared by training and serving) and preprocessing
-src/models/     train, evaluate, tune, register (MLflow registry)
+src/models/     train, evaluate, tune, register (MLflow registry), Hugging Face evaluation and fine-tuning
 src/serving/    Flask API and model loader
-tests/          pytest suite (data, preprocessing, model, MLflow, registry, API, loader, consistency)
-docker/         Dockerfile.api, Dockerfile.mlflow (Dockerfile.ml is a placeholder)
+src/monitoring/ prediction log, drift monitor, traffic simulator
+pipelines/      airflow/dags (drift-gated DAG) and kubeflow (components, pipeline definition, run submitter)
+monitoring/     Prometheus config and alert rules, Grafana provisioning and dashboard
+tests/          pytest suite (data, preprocessing, model, MLflow, registry, API, loader, monitoring, orchestration, consistency)
+docker/         Dockerfiles: api, mlflow, airflow (orchestrator) and ml (Kubeflow task image)
 artifacts/      metrics.json and tuning outputs (Git); model.joblib (DVC)
 .github/        CI workflow and a manual deploy placeholder
+requirements*.txt  runtime (full), dev (runtime + pytest + ruff), ci, api image, and orchestration (kfp)
 ```
 
 ## 1. Setup (Windows PowerShell, Python 3.11)
@@ -46,14 +52,19 @@ artifacts/      metrics.json and tuning outputs (Git); model.joblib (DVC)
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 ```
 
-On Linux/macOS activate with `source .venv/bin/activate`. `requirements.txt` includes PyTorch from the
-CPU index; it is not needed for the tests or the API.
-`requirements-ci.txt` is the smaller set used by CI and `requirements-api.txt` is what the API image installs.
-scikit-learn, numpy, scipy and joblib are pinned to the same versions in all three files because the saved
-model is a pickle (a test checks this).
+On Linux/macOS activate with `source .venv/bin/activate`. `requirements-dev.txt` is `requirements.txt` plus
+pytest and ruff. `requirements.txt` includes PyTorch from the CPU index; it is not needed for the tests or the
+API. `requirements-ci.txt` is the smaller set used by CI and `requirements-api.txt` is what the API image
+installs.
+
+Pinning rules (tests check them): scikit-learn, numpy, scipy and joblib are identical in `requirements.txt`,
+`requirements-ci.txt` and `requirements-api.txt` because the saved model is a pickle. pandas and mlflow are
+identical in `requirements.txt` and `requirements-ci.txt`, and the mlflow version equals the server image tag
+in `docker/Dockerfile.mlflow`. pytest and ruff are identical in `requirements-dev.txt` and `requirements-ci.txt`.
+Bump a pinned version in all of its files in one commit, then run `dvc repro` if it affects the model.
 
 ## 2. Get the data and the trained model (DVC + DagsHub)
 
@@ -76,6 +87,7 @@ dvc pull
 dvc repro                      # preprocess -> train (see dvc.yaml)
 python -m src.models.tune      # optional: 8-run grid, winner chosen by VALIDATION F1
 python -m src.models.register  # register the last trained model; promote only if it passes the gate and beats the champion
+                                # add --use-tuning-winner only if the trained run is missing from MLflow (registers a different model)
 python -m src.models.register --rollback   # make the previous champion the champion again
 ```
 
@@ -86,12 +98,14 @@ python -m src.models.register --rollback   # make the previous champion the cham
 ## 4. Run the tests and the linter
 
 ```powershell
-ruff check src tests
+ruff check src tests pipelines feature_store
 python -m pytest
 ```
 
-One test is skipped when `data/raw/imdb_reviews.csv` is not present (run `dvc pull` to include it).
-No test needs a network connection or the trained model.
+Tests that need the raw dataset are skipped when `data/raw/imdb_reviews.csv` is not present (run `dvc pull` to
+include them). The DAG-structure and pipeline-compile tests in `tests/test_orchestration.py` are skipped unless
+Airflow is installed and `KFP_PYTHON` points at an environment with kfp (CI's `orchestration` job provides both;
+see section 8). No test needs a network connection or the trained model.
 
 ## 5. Fine-tune the Hugging Face challenger (free GPU)
 
@@ -100,7 +114,7 @@ there, configure DVC credentials as in section 2, then run from the repository r
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt   # torch is unpinned, so the GPU build Colab and Kaggle ship is kept
 dvc pull
 python -m src.models.hf_finetune --smoke  # optional: 1 epoch / 1,000 rows confirms the GPU setup
 python -m src.models.hf_finetune
@@ -130,6 +144,7 @@ python -m src.serving.app
 | --- | --- | --- |
 | GET | `/health` | `200` when a model is loaded, `503` otherwise |
 | GET | `/model-info` | model name, version, source and metadata |
+| GET | `/predict?text=...` | one text in the query string (convenient for quick checks; see the note below) |
 | POST | `/predict` | body `{"text": "..."}` or `{"texts": ["...", "..."]}` |
 | GET | `/metrics` | Prometheus metrics |
 
@@ -140,7 +155,8 @@ Invoke-RestMethod -Uri http://localhost:8000/predict -Method Post `
 
 The response contains `model_version` and a `predictions` list with `label`, `class_id` and `confidence`.
 Limits: at most 10,000 characters per text, 32 texts per request, 1 MB request body. Errors are JSON.
-Review text is never written to the logs.
+Review text is never written to the application logs. A GET request puts the text in the URL, which web servers,
+proxies and gunicorn's own access log (if enabled) may record, so use POST for anything private.
 
 Which model is served is controlled by environment variables (see `src/serving/model_loader.py`):
 `MODEL_SOURCE` (`auto`, `registry` or `file`), `MODEL_PATH`, `MODEL_NAME`, `MODEL_ALIAS`, `MLFLOW_TRACKING_URI`.
@@ -157,8 +173,9 @@ docker compose up --build
 ```
 
 This starts the API (<http://localhost:8000/health>), an MLflow tracking server (<http://localhost:5000>)
-and its PostgreSQL backend. The API container serves the saved model file (`MODEL_SOURCE=file`);
-it does not read the registry. To train against the containerised MLflow:
+and its PostgreSQL backend, plus Prometheus (<http://localhost:9090>), the Pushgateway (port 9091) and Grafana
+(<http://localhost:3000>, user `admin`, password from `GRAFANA_ADMIN_PASSWORD` in `.env`). The API container
+serves the saved model file (`MODEL_SOURCE=file`); it does not read the registry. To train against the containerised MLflow:
 
 ```powershell
 docker compose up -d mlflow-db mlflow
@@ -171,12 +188,33 @@ If `MLFLOW_DB_PASSWORD` is not set, a local-only default password is used; never
 environment. Stop with `docker compose down`. Add `-v` only if you want to delete the MLflow database
 and artifact volumes.
 
+### Monitoring stack and drift checks
+
+The API writes one JSON line per prediction to `logs/predictions.jsonl` (numeric text features only, never the
+review text). The drift monitor compares them with a sample of the training data using a Kolmogorov-Smirnov test
+per feature and reports drift when more than 30% of features differ. It needs at least 30 recent predictions.
+
+```powershell
+python -m src.monitoring.simulate_traffic --mode normal --n 100               # needs the API on :8000
+python -m src.monitoring.simulate_traffic --mode drift --n 100 --invalid 5
+python -m src.monitoring.monitor --pushgateway http://localhost:9091          # writes artifacts/drift_report.json
+```
+
+Add `--labels <csv with prediction_id,label>` to also report accuracy and F1 against ground truth. Prometheus
+alerts (`monitoring/prometheus/alert_rules.yml`) cover error rate, p95 latency, API down, no model loaded,
+rejected-request rate, input drift, and `DriftMonitorStale` (the Pushgateway keeps the last value forever, so
+this fires when the monitor has not reported for 8 days). The Grafana dashboard is provisioned read-only from
+`monitoring/grafana/dashboards/`; change it by editing the JSON file, not in the UI.
+
 ## 8. Continuous integration
 
 `.github/workflows/ci.yml` runs on pull requests to `main` and on pushes to `main`:
 
 1. **quality**: `ruff`, `pytest`, then `pip-audit` and `bandit` (report only).
-2. **docker** (only if `quality` passed): `dvc pull` of the model, image build, container smoke test,
+2. **orchestration**: installs Airflow 2.10.5 under its constraints file and kfp in a separate environment (the
+   same layout as `docker/Dockerfile.airflow`), then runs `tests/test_orchestration.py`: DAG import and wiring,
+   Kubeflow pipeline compilation, DVC and MLflow settings used by the pipeline tasks.
+3. **docker** (only if `quality` passed): `dvc pull` of the model, image build, container smoke test,
    Trivy scan (report only), and publish to GitHub Container Registry on pushes to `main`.
 
 The `docker` job needs the repository secrets `DAGSHUB_USER` and `DAGSHUB_TOKEN`.
@@ -239,8 +277,24 @@ the submit task is skipped. For a first KFP smoke run, compile the package and u
 
 ```powershell
 docker run --rm -v "${PWD}:/workspace" -w /workspace sentiment-airflow:local `
-  python -m pipelines.kubeflow.pipeline_definition --output artifacts/sentiment_retraining.yaml
+  /home/airflow/kfp-venv/bin/python -m pipelines.kubeflow.pipeline_definition --output artifacts/sentiment_retraining.yaml
 ```
+
+kfp lives in its own environment inside the Airflow image (`/home/airflow/kfp-venv`) because its dependencies
+conflict with Airflow's pinned set. To submit the compiled package and wait for the result without Airflow
+(exit code 0 only if the run succeeded):
+
+```powershell
+docker run --rm -v "${PWD}:/workspace" -w /workspace sentiment-airflow:local `
+  /home/airflow/kfp-venv/bin/python -m pipelines.kubeflow.submit_run `
+  --package artifacts/sentiment_retraining.yaml --host http://host.docker.internal:8081 `
+  --mlflow-tracking-uri http://host.docker.internal:5000
+```
+
+The DAG's drift check reads `logs/predictions.jsonl` and `data/processed/train.csv` from your working copy
+(mounted read-only), so run `dvc pull` or `dvc repro` first; without `train.csv` the drift task is skipped with a
+warning instead of failing. The MLflow server only accepts requests whose Host header is in `--allowed-hosts` in
+`docker-compose.yml`; add your hostname there if you reach MLflow under another name.
 
 Use `model_family=huggingface` only on a Kubernetes cluster with a GPU; the free local cluster is intended for
 baseline and workflow demonstration. Full transformer fine-tuning remains the free Colab workflow in section 5.

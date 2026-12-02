@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 load_yaml = lambda rel: yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))  # noqa: E731
 EXPECTED_ALERTS = {
     "HighErrorRate", "HighLatencyP95", "ApiDown", "ModelNotLoaded",
-    "HighValidationFailureRate", "InputDataDrift",
+    "HighValidationFailureRate", "InputDataDrift", "DriftMonitorStale",
 }
 API_METRICS = [
     "api_requests_total", "api_request_latency_seconds_bucket", "predictions_total",
@@ -38,6 +38,22 @@ def test_alert_rules_are_complete():
     for rule in rules:
         assert rule["expr"].strip() and rule["labels"]["severity"] in {"warning", "critical"}
         assert rule["annotations"]["summary"] and rule["annotations"]["description"]
+
+
+def test_stale_drift_monitor_alert_uses_a_metric_the_monitor_pushes():
+    from src.monitoring import monitor
+
+    rules = {r["alert"]: r for g in load_yaml("monitoring/prometheus/alert_rules.yml")["groups"] for r in g["rules"]}
+    metric = "drift_monitor_last_run_timestamp_seconds"
+    assert metric in rules["DriftMonitorStale"]["expr"]
+    assert metric in Path(monitor.__file__).read_text(encoding="utf-8")
+
+
+def test_grafana_provider_matches_the_read_only_dashboard_mount():
+    provider = load_yaml("monitoring/grafana/provisioning/dashboards/dashboards.yml")["providers"][0]
+    mounts = load_yaml("docker-compose.yml")["services"]["grafana"]["volumes"]
+    assert any(str(m).endswith("/var/lib/grafana/dashboards:ro") for m in mounts)
+    assert provider["allowUiUpdates"] is False  # UI saves cannot be written to a read-only mount
 
 
 def test_grafana_dashboard_is_valid_and_uses_the_provisioned_datasource():

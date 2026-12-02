@@ -20,7 +20,7 @@ def test_api_labels_match_label_map_in_pipeline_config():
 
 
 def test_registered_model_name_is_the_same_everywhere():
-    assert api.MODEL_NAME == register.MODEL_NAME == model_loader.DEFAULT_MODEL_NAME
+    assert register.MODEL_NAME == model_loader.DEFAULT_MODEL_NAME
 
 
 def test_registry_aliases_match_between_registry_and_loader():
@@ -35,6 +35,12 @@ def test_pipeline_config_has_every_key_the_code_reads():
         assert key in cfg["validation"], f"validation.{key} missing"
     for key in ("random_seed", "test_size", "val_size"):
         assert key in cfg["preprocessing"], f"preprocessing.{key} missing"
+
+
+def test_model_params_has_no_keys_the_code_ignores():
+    """A stray key (for example a val_f1 pasted in from best_params.yaml) looks like a setting but does nothing."""
+    top_level = {"experiment_name", "model_type", "tfidf", "logreg", "quality_gate", "tuning"}
+    assert set(_load("configs/model_params.yaml")) == top_level
 
 
 def test_model_params_has_every_key_the_code_reads():
