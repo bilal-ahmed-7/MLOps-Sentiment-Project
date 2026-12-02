@@ -63,6 +63,13 @@ def test_predict_single_text(client):
     assert 0.5 <= prediction["confidence"] <= 1.0
 
 
+def test_predict_get_query_text(client):
+    response = client.get("/predict", query_string={"text": "great wonderful loved it"})
+    assert response.status_code == 200
+    prediction = response.get_json()["predictions"][0]
+    assert prediction["label"] == "positive" and prediction["class_id"] == 1
+
+
 def test_predict_batch(client):
     response = client.post("/predict", json={"texts": ["great film", "awful boring waste"]})
     labels = [p["label"] for p in response.get_json()["predictions"]]
@@ -130,7 +137,7 @@ def test_unknown_route_returns_json_404(client):
 
 
 def test_wrong_method_returns_json_405(client):
-    response = client.get("/predict")
+    response = client.put("/predict")
     assert response.status_code == 405 and "error" in response.get_json()
 
 
