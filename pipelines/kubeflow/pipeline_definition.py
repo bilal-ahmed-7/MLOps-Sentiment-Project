@@ -3,6 +3,7 @@
 Run: python -m pipelines.kubeflow.pipeline_definition --output artifacts/sentiment_retraining.yaml
 """
 import argparse
+import os
 from pathlib import Path
 
 import yaml
@@ -40,7 +41,7 @@ def sentiment_retraining_pipeline(
     # artifacts/registry_decision.json after each promotion, or pass it when submitting a run.
     champion_val_f1: float = 0.9034,
     min_f1: float = quality_gate_min_f1(),
-    mlflow_tracking_uri: str = "http://host.docker.internal:5000",
+    mlflow_tracking_uri: str = os.getenv("MLFLOW_TRACKING_URI", "http://host.docker.internal:5000"),
 ):
     preprocess = add_dvc_secret(preprocess_component())
     train = train_component(
