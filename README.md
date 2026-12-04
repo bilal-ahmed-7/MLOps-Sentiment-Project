@@ -22,11 +22,9 @@ GitHub Actions CI, and drift-gated retraining orchestrated by Airflow and Kubefl
 | Prometheus and Grafana dashboard, alert rules, KS-test drift monitor | Done (section 7) |
 | Airflow DAG and Kubeflow pipeline: drift check, then retraining, gated by the same quality gate | Done for the local stack (section 9); not run against a cluster in CI |
 | Hugging Face DistilBERT: evaluation and fine-tuning as a challenger (never auto-promoted) | Done (section 5) |
-| Kubernetes manifests, AWS-style deployment | Planned (placeholders in `k8s/`, `.github/workflows/deploy.yml`) |
-| Feast feature store, BentoML service | Planned (placeholders in `feature_store/`, `src/serving/bentoml_service.py`) |
-| Final report | Skeleton in `REPORT.md` |
-
-Files marked "Placeholder" in their first line are intentionally empty for now.
+| Kubernetes manifests (`k8s/`) and AWS OIDC/ECS/EKS deployment (`.github/workflows/deploy.yml`, `infra/`) | Done (sections 11–12) |
+| Feast feature store (`feature_store/`), BentoML serving (`src/serving/bentoml_service.py`) | Done (sections 10–11) |
+| Architecture diagrams & final technical report | Done (`docs/diagrams/architecture.md`, `REPORT.md`) |
 
 ## Repository layout
 
@@ -226,7 +224,10 @@ This project uses **standalone Kubeflow Pipelines (KFP)** on a local Kubernetes 
 not the much larger full Kubeflow distribution. Airflow runs locally in Docker and schedules the KFP pipeline only
 after the drift monitor detects enough drifted production-style traffic. The KFP pipeline has three containerized stages:
 `preprocess` (DVC pull, validate, split), `train` (baseline or configured Hugging Face candidate), and
-`evaluate` (quality gate and a BentoML-promotion recommendation). It never deploys a model itself.
+`evaluate` (quality gate, live MLflow champion comparison, and gated registry promotion). KFP registers
+passing candidates and updates the `champion` alias only when validation F1 is strictly better than the
+current champion. A tie or worse score stays unpromoted. This updates the MLflow registry only; it does not
+build or deploy BentoML, or switch the running API model.
 
 First ensure your local Kubernetes cluster is running and the node is ready:
 
@@ -348,7 +349,52 @@ baseline and workflow demonstration. Full transformer fine-tuning remains the fr
 Stop local orchestration with `docker compose -f docker-compose.airflow.yml down`; add `-v` only when you
 intentionally want to delete the local Airflow database.
 
-## 10. Security notes
+## 10. Feast Feature Store
+
+`feature_store/feature_repo/` defines the `review` entity (`review_id`), shared numeric text features
+(`char_length`, `word_count`, `avg_word_length`, `exclamation_count`, `question_count`, `uppercase_ratio`),
+a Parquet `FileSource` offline store, and a SQLite online store (mapping to S3 + DynamoDB/Redis in AWS).
+Because Feast requires `pandas < 3`, run it in a separate virtual environment:
+
+```bash
+uv venv .venv-feast --python 3.11
+uv pip install --python .venv-feast/bin/python -r requirements-feast.txt pyyaml pandas
+.venv-feast/bin/python -m feature_store.materialize
+```
+
+## 11. BentoML Serving & Kubernetes Scaling
+
+Flask (`src/serving/app.py`) remains the required primary API. As an alternative inference path,
+`src/serving/bentoml_service.py` wraps `load_model_bundle()` and `clean_text()` in a BentoML service:
+
+```bash
+uv venv .venv-bentoml --python 3.11
+uv pip install --python .venv-bentoml/bin/python -r requirements-api.txt -r requirements-bentoml.txt
+.venv-bentoml/bin/bentoml serve src.serving.bentoml_service:SentimentService --port 3000
+```
+
+Deploy and test multi-replica scaling (3 pods with readiness/liveness probes on `/health`) on local `kind`:
+
+```bash
+docker tag sentiment-api:local ghcr.io/bilal-ahmed-7/mlops-sentiment-api:latest
+kind load docker-image ghcr.io/bilal-ahmed-7/mlops-sentiment-api:latest --name sentiment
+kubectl apply -f k8s/api-deployment.yaml -f k8s/api-service.yaml
+kubectl rollout status deployment/sentiment-api
+```
+
+## 12. AWS Deployment & Cost Controls
+
+`.github/workflows/deploy.yml` runs on manual `workflow_dispatch` (gated by the `production` GitHub Environment),
+authenticates via AWS OIDC (`secrets.AWS_ROLE_TO_ASSUME` using the least-privilege CloudFormation template in
+`k8s/aws-iam-role-policy.yaml`), pushes to Amazon ECR, and deploys `infra/ecs-task-definition.json` to ECS Fargate
+(or `k8s/` to EKS) followed by a `/health` + `/predict` smoke test.
+
+Cost controls:
+- Fargate task uses minimal sizing (`256` CPU units / `512` MiB RAM).
+- Configure an AWS Budget alert (`aws budgets create-budget`) before deploying.
+- Scale down or delete billable resources after demos (`aws ecs update-service --cluster sentiment-mlops --service sentiment-api --desired-count 0`).
+
+## 13. Security notes
 
 - Secrets live only in `.env`, `.dvc/config.local` or repository secrets, all of which are git-ignored or external.
 - The model file is a joblib/pickle file. Unpickling can run code, so only load files you produced yourself.

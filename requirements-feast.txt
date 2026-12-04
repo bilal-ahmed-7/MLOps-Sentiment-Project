@@ -1,0 +1,4 @@
+# Optional Feast dependencies (install in a dedicated venv because Feast requires pandas < 3,
+# while the main project pins pandas == 3.1.2).
+feast==0.68.0
+pyarrow

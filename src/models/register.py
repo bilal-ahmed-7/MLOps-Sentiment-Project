@@ -17,6 +17,7 @@ from pathlib import Path
 import mlflow
 from mlflow.entities.model_registry import ModelVersion
 from mlflow.exceptions import MlflowException
+from mlflow.protos.databricks_pb2 import RESOURCE_DOES_NOT_EXIST
 from mlflow.tracking import MlflowClient
 
 from src.models.train import load_params, setup_tracking
@@ -40,8 +41,46 @@ def get_by_alias(client: MlflowClient, alias: str) -> ModelVersion | None:
     """Return the model version that holds `alias`, or None if the alias is not set."""
     try:
         return client.get_model_version_by_alias(MODEL_NAME, alias)
-    except MlflowException:
+    except MlflowException as exc:
+        # MLflow's REST API currently exposes this code as a string, while older
+        # clients expose the protobuf enum value. Accept both forms so a fresh
+        # registry (where the registered model itself does not exist yet) is a
+        # valid first-promotion case.
+        error_code = exc.error_code
+        if error_code == RESOURCE_DOES_NOT_EXIST or str(error_code).upper() in {
+            "RESOURCE_DOES_NOT_EXIST",
+            "RESOURCE_NOT_FOUND",
+        }:
+            return None
+        if (
+            str(error_code).upper() == "INVALID_PARAMETER_VALUE"
+            and f"alias {alias.lower()} not found" in str(exc).lower()
+        ):
+            return None
+        raise
+
+
+def get_champion_f1(client: MlflowClient, champion: ModelVersion | None = None) -> float | None:
+    """Read the live champion score, falling back to its source run's validation metric.
+
+    A champion without a recoverable validation score is an unsafe comparison. Raise instead of
+    treating it as if there were no champion and promoting a candidate blindly.
+    """
+    champion = champion or get_by_alias(client, CHAMPION)
+    if champion is None:
         return None
+    tagged_score = champion.tags.get("val_f1")
+    if tagged_score is not None:
+        return float(tagged_score)
+    if champion.run_id:
+        run = client.get_run(champion.run_id)
+        run_score = run.data.metrics.get("val_f1")
+        if run_score is not None:
+            return float(run_score)
+    raise RuntimeError(
+        f"Champion model version {champion.version} has no val_f1 tag or source-run metric; "
+        "refusing to compare or promote a candidate."
+    )
 
 
 def promote(client: MlflowClient, version: str) -> None:
@@ -117,12 +156,21 @@ def register_and_gate(run_id: str, val_f1: float, min_f1: float, client: MlflowC
     if val_f1 < min_f1:  # failing models are not registered at all
         return {"decision": "rejected_quality_gate", "val_f1": val_f1, "min_f1": min_f1}
 
+    champion = get_by_alias(client, CHAMPION)
+    champion_f1 = get_champion_f1(client, champion)
     for existing in client.search_model_versions(f"name='{MODEL_NAME}'"):
         if existing.tags.get("source_run_id") == run_id:  # re-running must not create duplicates
-            return {"decision": "already_registered", "version": existing.version, "val_f1": val_f1}
-
-    champion = get_by_alias(client, CHAMPION)
-    champion_f1 = float(champion.tags["val_f1"]) if champion and "val_f1" in champion.tags else None
+            if should_promote(val_f1, champion_f1, min_f1):
+                promote(client, existing.version)
+                decision = "promoted"
+            else:
+                decision = "already_registered"
+            return {
+                "decision": decision,
+                "version": existing.version,
+                "val_f1": val_f1,
+                "previous_champion_f1": champion_f1,
+            }
 
     mv = mlflow.register_model(f"runs:/{run_id}/model", MODEL_NAME)
     client.set_model_version_tag(MODEL_NAME, mv.version, "val_f1", str(val_f1))

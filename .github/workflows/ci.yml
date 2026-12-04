@@ -77,6 +77,36 @@ jobs:
           KFP_PYTHON: ${{ runner.temp }}/kfp-venv/bin/python
         run: python -m pytest tests/test_orchestration.py -v -rs
 
+  feature-store-and-serving:
+    name: Feast feature store and BentoML serving
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CI dependencies
+        run: pip install -r requirements-ci.txt
+
+      - name: Install Feast in its own environment
+        run: |
+          python -m venv "$RUNNER_TEMP/feast-venv"
+          "$RUNNER_TEMP/feast-venv/bin/pip" install -r requirements-feast.txt pyyaml pandas
+
+      - name: Install BentoML in its own environment
+        run: |
+          python -m venv "$RUNNER_TEMP/bentoml-venv"
+          "$RUNNER_TEMP/bentoml-venv/bin/pip" install -r requirements-api.txt -r requirements-bentoml.txt
+
+      - name: Run Feast, BentoML, and Kubernetes manifest tests
+        env:
+          FEAST_PYTHON: ${{ runner.temp }}/feast-venv/bin/python
+          BENTOML_PYTHON: ${{ runner.temp }}/bentoml-venv/bin/python
+        run: python -m pytest tests/test_features.py tests/test_feature_store.py tests/test_bentoml_service.py tests/test_k8s_manifests.py -v -rs
+
   docker:
     name: Build, smoke-test and publish the image
     needs: quality          # skipped automatically if lint or tests fail
