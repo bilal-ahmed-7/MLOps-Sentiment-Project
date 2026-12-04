@@ -1,0 +1,23 @@
+Materializing [1m[32m1[0m feature views from [1m[32m2026-12-03 05:47:35+00:00[0m to [1m[32m2026-12-04 05:47:35+00:00[0m into the [1m[32msqlite[0m online store.
+
+[1m[32msentiment_text_features[0m:
+{
+  "rows_exported": 49578,
+  "sample_review_ids": [
+    1,
+    2,
+    3
+  ],
+  "historical_rows": 3,
+  "online_keys": [
+    "avg_word_length",
+    "char_length",
+    "exclamation_count",
+    "question_count",
+    "review_id",
+    "uppercase_ratio",
+    "word_count"
+  ],
+  "git_commit": "df7a249e6fbac3d4c94ac4180ef7fdcfffbed1c4",
+  "dvc_data_md5": "308443a50e5c993e7b8a1cdb95750026"
+}

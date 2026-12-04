@@ -1,17 +1,143 @@
 name: Deploy
 
-# Placeholder so GitHub does not mark this file as invalid.
-# Manual trigger only; the real deployment job is added in the deployment step.
+# Manual / approved production deployment to AWS (ECR + ECS Fargate) or Kubernetes.
+# Configure GitHub Environment "production" with required reviewers before enabling.
 on:
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy (for example git SHA or latest)"
+        required: true
+        default: "latest"
+      deploy_target:
+        description: "Deployment target (ecs-fargate or eks)"
+        required: true
+        default: "ecs-fargate"
+        type: choice
+        options:
+          - ecs-fargate
+          - eks
+      rollback_task_definition:
+        description: "Optional ECS task-definition ARN/revision to roll back to"
+        required: false
+        default: ""
 
 permissions:
+  id-token: write
   contents: read
 
 jobs:
-  placeholder:
+  verify-before-deploy:
+    name: Pre-deploy quality and manifest checks
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Not implemented yet
-        run: echo "Deployment workflow is not implemented yet"
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      - name: Install CI dependencies
+        run: pip install -r requirements-ci.txt
+
+      - name: Lint and run pre-deploy API and manifest gates
+        run: |
+          ruff check src tests pipelines feature_store
+          python -m pytest tests/test_api.py tests/test_api_prediction.py tests/test_k8s_manifests.py -v
+
+  deploy-aws:
+    name: Build, push to ECR, and deploy approved API
+    needs: verify-before-deploy
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 25
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'sentiment-api' }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER || 'sentiment-mlops' }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE || 'sentiment-api' }}
+      EKS_CLUSTER: ${{ vars.EKS_CLUSTER || 'sentiment-mlops' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Roll back ECS service when rollback_task_definition is provided
+        if: inputs.rollback_task_definition != ''
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --task-definition "${{ inputs.rollback_task_definition }}"
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+
+      - name: Fetch approved model artifact via DVC
+        if: inputs.rollback_task_definition == ''
+        env:
+          DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          pip install dvc==3.67.1
+          dvc remote modify origin --local auth basic
+          dvc remote modify origin --local user "$DAGSHUB_USER"
+          dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+          dvc pull artifacts/model.joblib
+
+      - name: Log in to Amazon ECR
+        if: inputs.rollback_task_definition == ''
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push Docker image to Amazon ECR
+        if: inputs.rollback_task_definition == ''
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          docker build -f docker/Dockerfile.api -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" .
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Render ECS task definition
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ecs-fargate'
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: infra/ecs-task-definition.json
+          container-name: sentiment-api
+          image: ${{ steps.build-image.outputs.image }}
+
+      - name: Deploy to Amazon ECS Fargate
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ecs-fargate'
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: ${{ env.ECS_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
+
+      - name: Deploy to Amazon EKS
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'eks'
+        run: |
+          aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER"
+          kubectl apply -f k8s/api-deployment.yaml -f k8s/api-service.yaml
+          kubectl set image deployment/sentiment-api api="${{ steps.build-image.outputs.image }}"
+          kubectl rollout status deployment/sentiment-api --timeout=180s
+
+      - name: Smoke test deployed endpoint
+        if: vars.DEPLOYED_API_URL != ''
+        env:
+          DEPLOYED_API_URL: ${{ vars.DEPLOYED_API_URL }}
+        run: |
+          curl -sf "$DEPLOYED_API_URL/health"
+          curl -sf -X POST "$DEPLOYED_API_URL/predict" \
+            -H "Content-Type: application/json" \
+            -d '{"text": "A wonderful, moving film"}' | grep -q '"label"'

@@ -9,11 +9,14 @@ Run from the project root:
     python -m src.monitoring.monitor --pushgateway http://localhost:9091 --fail-on-drift
 """
 import argparse
+import base64
 import json
 import logging
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
@@ -128,6 +131,40 @@ def push_metrics(report: dict, url: str) -> bool:
         return False
 
 
+def trigger_airflow_webhook(
+    report: dict,
+    webhook_url: str,
+    username: str | None = None,
+    password: str | None = None,
+) -> bool:
+    """Trigger the Airflow retraining DAG via its REST API when dataset drift is detected."""
+    if not report.get("dataset_drift"):
+        return False
+    payload = json.dumps(
+        {
+            "conf": {
+                "triggered_by": "drift_monitor",
+                "dataset_drift": True,
+                "drift_share": report.get("drift_share"),
+                "current_rows": report.get("current_rows"),
+            }
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    user = username or os.getenv("AIRFLOW_USER")
+    secret = password or os.getenv("AIRFLOW_PASSWORD")
+    if user and secret:
+        token = base64.b64encode(f"{user}:{secret}".encode("utf-8")).decode("ascii")
+        headers["Authorization"] = f"Basic {token}"
+    request = urllib.request.Request(webhook_url, data=payload, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return 200 <= response.status < 300
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        logger.error("Could not trigger Airflow webhook %s (%s)", webhook_url, type(exc).__name__)
+        return False
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -136,6 +173,11 @@ def main() -> int:
     parser.add_argument("--processed-dir", default="data/processed")
     parser.add_argument("--output", default="artifacts/drift_report.json")
     parser.add_argument("--pushgateway", default=os.getenv("PUSHGATEWAY_URL"))
+    parser.add_argument(
+        "--airflow-webhook",
+        default=os.getenv("AIRFLOW_WEBHOOK_URL"),
+        help="Optional Airflow REST API dagRuns URL to trigger when drift is detected",
+    )
     parser.add_argument("--p-threshold", type=float, default=P_THRESHOLD)
     parser.add_argument("--share-threshold", type=float, default=SHARE_THRESHOLD)
     parser.add_argument("--min-rows", type=int, default=MIN_ROWS)
@@ -164,6 +206,8 @@ def main() -> int:
         logger.info("Drift share %.2f -> dataset drift: %s", report["drift_share"], report["dataset_drift"])
     if args.pushgateway:
         logger.info("Pushed to Pushgateway: %s", push_metrics(report, args.pushgateway))
+    if args.airflow_webhook and report.get("dataset_drift"):
+        logger.info("Triggered Airflow webhook: %s", trigger_airflow_webhook(report, args.airflow_webhook))
     return 2 if args.fail_on_drift and report.get("dataset_drift") else 0
 
 

@@ -3,6 +3,7 @@
 Run: python -m pipelines.kubeflow.pipeline_definition --output artifacts/sentiment_retraining.yaml
 """
 import argparse
+import os
 from pathlib import Path
 
 import yaml
@@ -36,11 +37,8 @@ def add_dvc_secret(task):
 @dsl.pipeline(name=PIPELINE_NAME, description="Reproducible train/evaluate pipeline with a gated decision artifact.")
 def sentiment_retraining_pipeline(
     model_family: str = "baseline",
-    # Validation F1 of the current registry champion. Keep it in step with
-    # artifacts/registry_decision.json after each promotion, or pass it when submitting a run.
-    champion_val_f1: float = 0.9034,
     min_f1: float = quality_gate_min_f1(),
-    mlflow_tracking_uri: str = "http://host.docker.internal:5000",
+    mlflow_tracking_uri: str = os.getenv("MLFLOW_TRACKING_URI", "http://host.docker.internal:5000"),
 ):
     preprocess = add_dvc_secret(preprocess_component())
     train = train_component(
@@ -51,8 +49,8 @@ def sentiment_retraining_pipeline(
     train.set_caching_options(enable_caching=False)
     evaluate_component(
         candidate=train.outputs["model_report"],
-        champion_val_f1=champion_val_f1,
         min_f1=min_f1,
+        mlflow_tracking_uri=mlflow_tracking_uri,
     ).set_caching_options(enable_caching=False)
 
 

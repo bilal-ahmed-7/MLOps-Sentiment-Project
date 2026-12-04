@@ -22,11 +22,9 @@ GitHub Actions CI, and drift-gated retraining orchestrated by Airflow and Kubefl
 | Prometheus and Grafana dashboard, alert rules, KS-test drift monitor | Done (section 7) |
 | Airflow DAG and Kubeflow pipeline: drift check, then retraining, gated by the same quality gate | Done for the local stack (section 9); not run against a cluster in CI |
 | Hugging Face DistilBERT: evaluation and fine-tuning as a challenger (never auto-promoted) | Done (section 5) |
-| Kubernetes manifests, AWS-style deployment | Planned (placeholders in `k8s/`, `.github/workflows/deploy.yml`) |
-| Feast feature store, BentoML service | Planned (placeholders in `feature_store/`, `src/serving/bentoml_service.py`) |
-| Final report | Skeleton in `REPORT.md` |
-
-Files marked "Placeholder" in their first line are intentionally empty for now.
+| Kubernetes manifests (`k8s/`) and AWS OIDC/ECS/EKS deployment (`.github/workflows/deploy.yml`, `infra/`) | Done (sections 11–12) |
+| Feast feature store (`feature_store/`), BentoML serving (`src/serving/bentoml_service.py`) | Done (sections 10–11) |
+| Architecture diagrams & final technical report | Done (`docs/diagrams/architecture.md`, `REPORT.md`) |
 
 ## Repository layout
 
@@ -222,50 +220,91 @@ The `docker` job needs the repository secrets `DAGSHUB_USER` and `DAGSHUB_TOKEN`
 
 ## 9. Free local Airflow + Kubeflow Pipelines
 
-This project uses **standalone Kubeflow Pipelines (KFP)** on Docker Desktop Kubernetes, not the much larger
-full Kubeflow distribution. Airflow runs locally in Docker and schedules the KFP pipeline only after the drift
-monitor detects enough drifted production-style traffic. The KFP pipeline has three containerized stages:
+This project uses **standalone Kubeflow Pipelines (KFP)** on a local Kubernetes cluster (Docker Desktop or kind),
+not the much larger full Kubeflow distribution. Airflow runs locally in Docker and schedules the KFP pipeline only
+after the drift monitor detects enough drifted production-style traffic. The KFP pipeline has three containerized stages:
 `preprocess` (DVC pull, validate, split), `train` (baseline or configured Hugging Face candidate), and
-`evaluate` (quality gate and a BentoML-promotion recommendation). It never deploys a model itself.
+`evaluate` (quality gate, live MLflow champion comparison, and gated registry promotion). KFP registers
+passing candidates and updates the `champion` alias only when validation F1 is strictly better than the
+current champion. A tie or worse score stays unpromoted. This updates the MLflow registry only; it does not
+build or deploy BentoML, or switch the running API model.
 
-First ensure Docker Desktop Kubernetes is enabled and the node is ready:
+First ensure your local Kubernetes cluster is running and the node is ready:
 
-```powershell
+```bash
 kubectl get nodes
 ```
 
-Install the KFP standalone development backend (the version placeholder deliberately resolves to the supported
-release), then wait for its pods and leave its UI/API port-forward running in a separate PowerShell window:
+Install the versioned KFP standalone platform-agnostic backend. Keep this version consistent across the
+manifests; the `env/dev` overlay uses moving development images and can leave incompatible component versions.
+Leave the UI/API port-forward running in a separate terminal:
 
-```powershell
-$env:KFP_VERSION = "2.18.2"
-kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=$env:KFP_VERSION"
-kubectl wait --for=condition=established --timeout=60s crd/applications.app.k8s.io
-kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/env/dev?ref=$env:KFP_VERSION"
-kubectl get pods -n kubeflow --watch
-kubectl port-forward -n kubeflow svc/ml-pipeline-ui 8081:80
+```bash
+export KFP_VERSION=2.18.2
+kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=${KFP_VERSION}"
+kubectl wait --for=condition=established --timeout=120s crd/applications.app.k8s.io
+kubectl apply -k "https://github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=${KFP_VERSION}"
+kubectl get pods -n kubeflow
 ```
 
-Create a Kubernetes secret once. It is injected only into the preprocessing task, never committed or embedded in
-an image. Replace the placeholders locally; PowerShell will not store them in this repository.
+For kind on Linux, let both the host browser and Airflow containers reach the UI/API forward:
 
-```powershell
-kubectl create secret generic dagshub-credentials -n kubeflow `
-  --from-literal=DAGSHUB_USER="<your-dagshub-user>" `
+```bash
+KIND_GATEWAY="$(docker inspect sentiment-control-plane --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}')"
+kubectl port-forward --address "127.0.0.1,${KIND_GATEWAY}" -n kubeflow svc/ml-pipeline-ui 8081:80
+```
+
+If `kubectl apply -k` times out fetching remote Git repositories, download the KFP release archive and apply
+the same overlay locally, for example `kubectl apply -k /tmp/kfp-2.18.2/manifests/kustomize/env/platform-agnostic`.
+
+Create a Kubernetes secret once. It is injected only into the preprocessing task, never committed or embedded in
+an image. Replace the placeholders locally; do not commit the token.
+
+```bash
+kubectl create secret generic dagshub-credentials -n kubeflow \
+  --from-literal=DAGSHUB_USER="<your-dagshub-user>" \
   --from-literal=DAGSHUB_TOKEN="<your-dagshub-token>"
 ```
 
-Build the task image in Docker Desktop (the local Kubernetes cluster can use this image directly):
+Build the task image. With kind, load it into the cluster node after building:
 
-```powershell
+```bash
 docker build -f docker/Dockerfile.ml -t sentiment-ml-pipeline:local .
+kind load docker-image sentiment-ml-pipeline:local --name sentiment
 ```
 
-Start the existing local MLflow service if it is not already running, then initialize Airflow. Keep the KFP
-port-forward window open while Airflow is running.
+For kind on Linux, pipeline pods cannot resolve `host.docker.internal`, and an MLflow port bound only to
+`127.0.0.1` is not reachable from the cluster. Bind MLflow to kind's Docker network gateway and pass that URI
+to the pipeline. These values go into the ignored `.env` file so later Compose commands reuse them:
 
-```powershell
-docker compose up -d mlflow-db mlflow
+```bash
+KIND_GATEWAY="$(docker inspect sentiment-control-plane --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}')"
+KIND_GATEWAY="$KIND_GATEWAY" python3 - <<'PY'
+import os
+from pathlib import Path
+
+gateway = os.environ["KIND_GATEWAY"]
+values = {
+    "MLFLOW_BIND_ADDRESS": gateway,
+    "MLFLOW_ALLOWED_HOSTS": f"localhost:5000,127.0.0.1:5000,mlflow:5000,host.docker.internal:5000,{gateway}:5000",
+    "MLFLOW_TRACKING_URI": f"http://{gateway}:5000",
+    "KFP_HOST": f"http://{gateway}:8081",
+}
+path = Path(".env")
+lines = path.read_text().splitlines() if path.exists() else []
+for key, value in values.items():
+    lines = [line for line in lines if not line.startswith(f"{key}=")]
+    lines.append(f"{key}={value}")
+path.write_text("\n".join(lines) + "\n")
+PY
+```
+
+Start or recreate MLflow so it listens on that gateway, then initialize Airflow. Keep the KFP port-forward
+window open while Airflow is running:
+
+```bash
+docker compose up -d mlflow-db
+docker compose up -d --force-recreate mlflow
 docker compose -f docker-compose.airflow.yml up airflow-init
 docker compose -f docker-compose.airflow.yml up -d airflow-webserver airflow-scheduler
 ```
@@ -273,22 +312,31 @@ docker compose -f docker-compose.airflow.yml up -d airflow-webserver airflow-sch
 Open <http://localhost:8080> and log in with `airflow` / `airflow`. The DAG is
 `sentiment_retraining_orchestrator`; it runs every Monday at 03:00, or can be triggered manually. With no drift,
 the submit task is skipped. For a first KFP smoke run, compile the package and upload/run it in the KFP UI at
-<http://localhost:8081> with `model_family=baseline`:
+<http://localhost:8081> with `model_family=baseline`. On kind, load the gateway URLs from the ignored `.env`:
 
-```powershell
-docker run --rm -v "${PWD}:/workspace" -w /workspace sentiment-airflow:local `
-  /home/airflow/kfp-venv/bin/python -m pipelines.kubeflow.pipeline_definition --output artifacts/sentiment_retraining.yaml
+```bash
+MLFLOW_TRACKING_URI="$(sed -n 's/^MLFLOW_TRACKING_URI=//p' .env)"
+KFP_HOST="$(sed -n 's/^KFP_HOST=//p' .env)"
+docker run --rm --user 0:0 \
+  -e MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-http://host.docker.internal:5000}" \
+  --entrypoint /home/airflow/kfp-venv/bin/python \
+  -v "${PWD}:/workspace" -w /workspace sentiment-airflow:local \
+  -m pipelines.kubeflow.pipeline_definition --output artifacts/sentiment_retraining.yaml
 ```
 
 kfp lives in its own environment inside the Airflow image (`/home/airflow/kfp-venv`) because its dependencies
 conflict with Airflow's pinned set. To submit the compiled package and wait for the result without Airflow
 (exit code 0 only if the run succeeded):
 
-```powershell
-docker run --rm -v "${PWD}:/workspace" -w /workspace sentiment-airflow:local `
-  /home/airflow/kfp-venv/bin/python -m pipelines.kubeflow.submit_run `
-  --package artifacts/sentiment_retraining.yaml --host http://host.docker.internal:8081 `
-  --mlflow-tracking-uri http://host.docker.internal:5000
+```bash
+docker run --rm --user 0:0 \
+  -e MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-http://host.docker.internal:5000}" \
+  -e KFP_HOST="${KFP_HOST:-http://host.docker.internal:8081}" \
+  --entrypoint /home/airflow/kfp-venv/bin/python \
+  -v "${PWD}:/workspace" -w /workspace sentiment-airflow:local \
+  -m pipelines.kubeflow.submit_run \
+  --package artifacts/sentiment_retraining.yaml --host "$KFP_HOST" \
+  --mlflow-tracking-uri "$MLFLOW_TRACKING_URI"
 ```
 
 The DAG's drift check reads `logs/predictions.jsonl` and `data/processed/train.csv` from your working copy
@@ -301,7 +349,52 @@ baseline and workflow demonstration. Full transformer fine-tuning remains the fr
 Stop local orchestration with `docker compose -f docker-compose.airflow.yml down`; add `-v` only when you
 intentionally want to delete the local Airflow database.
 
-## 10. Security notes
+## 10. Feast Feature Store
+
+`feature_store/feature_repo/` defines the `review` entity (`review_id`), shared numeric text features
+(`char_length`, `word_count`, `avg_word_length`, `exclamation_count`, `question_count`, `uppercase_ratio`),
+a Parquet `FileSource` offline store, and a SQLite online store (mapping to S3 + DynamoDB/Redis in AWS).
+Because Feast requires `pandas < 3`, run it in a separate virtual environment:
+
+```bash
+uv venv .venv-feast --python 3.11
+uv pip install --python .venv-feast/bin/python -r requirements-feast.txt pyyaml pandas
+.venv-feast/bin/python -m feature_store.materialize
+```
+
+## 11. BentoML Serving & Kubernetes Scaling
+
+Flask (`src/serving/app.py`) remains the required primary API. As an alternative inference path,
+`src/serving/bentoml_service.py` wraps `load_model_bundle()` and `clean_text()` in a BentoML service:
+
+```bash
+uv venv .venv-bentoml --python 3.11
+uv pip install --python .venv-bentoml/bin/python -r requirements-api.txt -r requirements-bentoml.txt
+.venv-bentoml/bin/bentoml serve src.serving.bentoml_service:SentimentService --port 3000
+```
+
+Deploy and test multi-replica scaling (3 pods with readiness/liveness probes on `/health`) on local `kind`:
+
+```bash
+docker tag sentiment-api:local ghcr.io/bilal-ahmed-7/mlops-sentiment-api:latest
+kind load docker-image ghcr.io/bilal-ahmed-7/mlops-sentiment-api:latest --name sentiment
+kubectl apply -f k8s/api-deployment.yaml -f k8s/api-service.yaml
+kubectl rollout status deployment/sentiment-api
+```
+
+## 12. AWS Deployment & Cost Controls
+
+`.github/workflows/deploy.yml` runs on manual `workflow_dispatch` (gated by the `production` GitHub Environment),
+authenticates via AWS OIDC (`secrets.AWS_ROLE_TO_ASSUME` using the least-privilege CloudFormation template in
+`k8s/aws-iam-role-policy.yaml`), pushes to Amazon ECR, and deploys `infra/ecs-task-definition.json` to ECS Fargate
+(or `k8s/` to EKS) followed by a `/health` + `/predict` smoke test.
+
+Cost controls:
+- Fargate task uses minimal sizing (`256` CPU units / `512` MiB RAM).
+- Configure an AWS Budget alert (`aws budgets create-budget`) before deploying.
+- Scale down or delete billable resources after demos (`aws ecs update-service --cluster sentiment-mlops --service sentiment-api --desired-count 0`).
+
+## 13. Security notes
 
 - Secrets live only in `.env`, `.dvc/config.local` or repository secrets, all of which are git-ignored or external.
 - The model file is a joblib/pickle file. Unpickling can run code, so only load files you produced yourself.

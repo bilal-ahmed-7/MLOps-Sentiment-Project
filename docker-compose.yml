@@ -1,5 +1,6 @@
 # Local multi-container setup: API, MLflow (+Postgres) and monitoring (Prometheus, Pushgateway, Grafana).
-# Secrets come from a git-ignored .env file (see .env.example). All ports are bound to 127.0.0.1.
+# Secrets come from a git-ignored .env file (see .env.example). Ports default to 127.0.0.1;
+# MLFLOW_BIND_ADDRESS can be set to the kind network gateway for local pipeline pods.
 services:
   api:
     build:
@@ -59,9 +60,9 @@ services:
       - --artifacts-destination
       - /mlflow/artifacts
       - --allowed-hosts
-      - localhost:5000,127.0.0.1:5000,mlflow:5000,host.docker.internal:5000
+      - ${MLFLOW_ALLOWED_HOSTS:-localhost:5000,127.0.0.1:5000,mlflow:5000,host.docker.internal:5000}
     ports:
-      - "127.0.0.1:5000:5000"
+      - "${MLFLOW_BIND_ADDRESS:-127.0.0.1}:5000:5000"
     volumes:
       - mlflow-artifacts:/mlflow/artifacts
     healthcheck:

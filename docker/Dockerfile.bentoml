@@ -1,0 +1,30 @@
+# Build from the project root (after `dvc pull` or `dvc repro` for artifacts/model.joblib):
+#   docker build -f docker/Dockerfile.bentoml -t sentiment-bentoml:local .
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MODEL_SOURCE=file \
+    MODEL_PATH=/app/artifacts/model.joblib
+
+WORKDIR /app
+
+COPY requirements-api.txt requirements-bentoml.txt ./
+RUN pip install --no-cache-dir -r requirements-api.txt -r requirements-bentoml.txt
+
+COPY src/__init__.py src/__init__.py
+COPY src/features/__init__.py src/features/text_cleaning.py src/features/text_features.py src/features/
+COPY src/monitoring/__init__.py src/monitoring/prediction_log.py src/monitoring/
+COPY src/serving/ src/serving/
+COPY bentofile.yaml ./
+COPY artifacts/model.joblib artifacts/metrics.json artifacts/
+
+RUN useradd --create-home --uid 1000 appuser && chown -R appuser /app
+USER appuser
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import sys, urllib.request; req=urllib.request.Request('http://127.0.0.1:3000/health', data=b'{}', headers={'Content-Type':'application/json'}); sys.exit(0 if urllib.request.urlopen(req, timeout=3).status == 200 else 1)"
+
+CMD ["bentoml", "serve", "src.serving.bentoml_service:SentimentService", "--host", "0.0.0.0", "--port", "3000"]
