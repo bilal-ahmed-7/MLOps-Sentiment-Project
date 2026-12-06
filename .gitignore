@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 *.egg-info/
 .venv/
+.venv-*/
 venv/
 .pytest_cache/
 .ruff_cache/
@@ -24,6 +25,7 @@ mlruns/
 mlartifacts/
 *.db
 airflow/logs/
+feature_store/feature_repo/data/*.parquet
 .ipynb_checkpoints/
 .idea/
 /models/
@@ -38,3 +40,4 @@ airflow/logs/
 # data/processed by writing its own .gitignore entries.
 
 logs/
+feature_store/feature_repo/data/*.parquet

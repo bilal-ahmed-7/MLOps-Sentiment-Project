@@ -82,3 +82,33 @@ def test_push_failure_does_not_crash(monkeypatch):
 
     monkeypatch.setattr(monitor, "push_to_gateway", boom)
     assert monitor.push_metrics({"status": "insufficient_data", "current_rows": 3}, "http://127.0.0.1:1") is False
+
+
+def test_airflow_webhook_triggers_only_on_drift(monkeypatch):
+    called = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=10):
+        called.append((req.full_url, req.headers.get("Authorization"), req.data))
+        return FakeResponse()
+
+    monkeypatch.setattr(monitor.urllib.request, "urlopen", fake_urlopen)
+    webhook_url = "http://localhost:8080/api/v1/dags/d/dagRuns"
+    assert monitor.trigger_airflow_webhook({"dataset_drift": False}, webhook_url) is False
+    assert called == []
+
+    ok = monitor.trigger_airflow_webhook(
+        {"dataset_drift": True, "drift_share": 0.5, "current_rows": 40},
+        webhook_url,
+        username="u",
+        password="p",
+    )
+    assert ok is True and len(called) == 1 and called[0][1].startswith("Basic ")

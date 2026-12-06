@@ -1,0 +1,30 @@
+namespace/sentiment-api-demo created
+deployment.apps/sentiment-api created
+service/sentiment-api created
+Waiting for deployment "sentiment-api" rollout to finish: 0 of 3 updated replicas are available...
+Waiting for deployment "sentiment-api" rollout to finish: 1 of 3 updated replicas are available...
+Waiting for deployment "sentiment-api" rollout to finish: 2 of 3 updated replicas are available...
+deployment "sentiment-api" successfully rolled out
+=== Initial Pods (3 replicas) ===
+NAME                                 READY   STATUS    RESTARTS   AGE
+pod/sentiment-api-6bfb5c48b5-6cv9r   1/1     Running   0          39s
+pod/sentiment-api-6bfb5c48b5-w6qz9   1/1     Running   0          38s
+pod/sentiment-api-6bfb5c48b5-wbjkp   1/1     Running   0          38s
+
+NAME                    TYPE           CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+service/sentiment-api   LoadBalancer   10.96.242.100   <pending>     80:30597/TCP   39s
+=== Deleting Pod sentiment-api-6bfb5c48b5-6cv9r to demonstrate self-healing ===
+pod "sentiment-api-6bfb5c48b5-6cv9r" deleted from sentiment-api-demo namespace
+Waiting for deployment "sentiment-api" rollout to finish: 2 of 3 updated replicas are available...
+deployment "sentiment-api" successfully rolled out
+=== Pods After Replacement ===
+NAME                             READY   STATUS    RESTARTS   AGE
+sentiment-api-6bfb5c48b5-jpxvs   1/1     Running   0          33s
+sentiment-api-6bfb5c48b5-w6qz9   1/1     Running   0          72s
+sentiment-api-6bfb5c48b5-wbjkp   1/1     Running   0          72s
+{"model_loaded":true,"model_version":"local-file","status":"ok"}
+
+=== Live /predict via Kubernetes Service ===
+{"model_version":"local-file","predictions":[{"class_id":1,"confidence":0.9973,"label":"positive"}]}
+
+namespace "sentiment-api-demo" deleted

@@ -1,1 +1,15 @@
-# Placeholder: Kubernetes Service that load-balances across the API pods. Not implemented yet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentiment-api
+  labels:
+    app: sentiment-api
+spec:
+  type: LoadBalancer
+  selector:
+    app: sentiment-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
