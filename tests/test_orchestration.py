@@ -65,7 +65,11 @@ def test_dvc_needs_both_credentials(dvc_calls, monkeypatch):
 # ---- MLflow reachability from containers ---------------------------------------------------
 def _allowed_mlflow_hosts() -> set[str]:
     command = _compose("docker-compose.yml")["services"]["mlflow"]["command"]
-    return set(command[command.index("--allowed-hosts") + 1].split(","))
+    hosts = command[command.index("--allowed-hosts") + 1]
+    # Compose allows an ignored local .env override for the kind gateway address.
+    if hosts.startswith("${") and ":-" in hosts:
+        hosts = hosts.split(":-", 1)[1].removesuffix("}")
+    return set(hosts.split(","))
 
 
 def test_mlflow_accepts_the_host_name_that_airflow_and_kfp_use_by_default():

@@ -70,7 +70,12 @@ def test_compose_exposes_ports_on_localhost_only_and_takes_secrets_from_env():
     assert {"api", "prometheus", "pushgateway", "grafana"} <= set(services)
     for name, service in services.items():
         for port in service.get("ports", []):
-            assert str(port).startswith("127.0.0.1:"), f"{name} publishes {port} on all interfaces"
+            published = str(port)
+            local_bind = published.startswith("127.0.0.1:")
+            kind_gateway_override = (
+                name == "mlflow" and published.startswith("${MLFLOW_BIND_ADDRESS:-127.0.0.1}:")
+            )
+            assert local_bind or kind_gateway_override, f"{name} publishes {port} on all interfaces"
     assert "${GRAFANA_ADMIN_PASSWORD" in services["grafana"]["environment"]["GF_SECURITY_ADMIN_PASSWORD"]
 
 
