@@ -64,3 +64,40 @@ def test_deploy_workflow_uses_oidc_and_ecs_task_definition():
     assert any("aws-actions/amazon-ecr-login" in u for u in uses)
     assert any("aws-actions/amazon-ecs-deploy-task-definition" in u for u in uses)
     assert (ROOT / "infra/ecs-task-definition.json").exists()
+
+
+def test_ec2_deployment_uses_ssm_and_pins_cloudwatch_permissions():
+    deploy = _load(".github/workflows/deploy.yml")
+    workflow_on = deploy.get("on", deploy.get(True))
+    choices = workflow_on["workflow_dispatch"]["inputs"]["deploy_target"]["options"]
+    assert "ec2-ssm" in choices
+    steps = deploy["jobs"]["deploy-aws"]["steps"]
+    assert any(step.get("name") == "Deploy approved GHCR image to EC2 through SSM" for step in steps)
+
+    template = _load("infra/ec2-deployment-iam.yaml")
+    policies = template["Resources"]["GitHubEc2DeploymentRole"]["Properties"]["Policies"][0][
+        "PolicyDocument"
+    ]["Statement"]
+    assert any("ssm:SendCommand" in statement["Action"] for statement in policies)
+    instance_role = template["Resources"]["Ec2ApiInstanceRole"]["Properties"]
+    managed_policy = instance_role["ManagedPolicyArns"][0]["Fn::Sub"]
+    assert "AmazonSSMManagedInstanceCore" in managed_policy
+    cw_policy = instance_role["Policies"][0]["PolicyDocument"]["Statement"]
+    put_metrics = next(statement for statement in cw_policy if "cloudwatch:PutMetricData" in statement["Action"])
+    assert put_metrics["Condition"]["StringEquals"]["cloudwatch:namespace"] == "MLOps/SentimentAPI"
+
+
+def test_ec2_deployment_script_keeps_rollback_container_and_health_checks():
+    script = (ROOT / "scripts/deploy_ec2.sh").read_text(encoding="utf-8")
+    assert "docker pull" in script
+    assert "docker rename sentiment-api \"$BACKUP\"" in script
+    assert "docker start sentiment-api" in script
+    assert "http://127.0.0.1:8000/health" in script
+    assert "EXPECTED_RUN_ID" in script
+    assert "source_run_id" in script
+
+    config = _load("monitoring/cloudwatch/amazon-cloudwatch-agent.json")
+    assert config["metrics"]["namespace"] == "MLOps/SentimentAPI"
+    assert config["logs"]["logs_collected"]["files"]["collect_list"][0]["log_group_name"] == (
+        "/mlops/sentiment/ec2/api"
+    )
