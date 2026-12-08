@@ -1,6 +1,6 @@
 name: Deploy
 
-# Manual / approved production deployment to AWS (ECR + ECS Fargate) or Kubernetes.
+# Manual / approved production deployment to AWS (EC2, ECS Fargate, or Kubernetes).
 # Configure GitHub Environment "production" with required reviewers before enabling.
 on:
   workflow_dispatch:
@@ -9,14 +9,19 @@ on:
         description: "Image tag to deploy (for example git SHA or latest)"
         required: true
         default: "latest"
+      expected_source_run_id:
+        description: "Expected MLflow source run ID (required for EC2 deployment)"
+        required: false
+        default: ""
       deploy_target:
-        description: "Deployment target (ecs-fargate or eks)"
+        description: "Deployment target (ecs-fargate, eks, or ec2-ssm)"
         required: true
         default: "ecs-fargate"
         type: choice
         options:
           - ecs-fargate
           - eks
+          - ec2-ssm
       rollback_task_definition:
         description: "Optional ECS task-definition ARN/revision to roll back to"
         required: false
@@ -60,6 +65,7 @@ jobs:
       ECS_CLUSTER: ${{ vars.ECS_CLUSTER || 'sentiment-mlops' }}
       ECS_SERVICE: ${{ vars.ECS_SERVICE || 'sentiment-api' }}
       EKS_CLUSTER: ${{ vars.EKS_CLUSTER || 'sentiment-mlops' }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -70,7 +76,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Roll back ECS service when rollback_task_definition is provided
-        if: inputs.rollback_task_definition != ''
+        if: inputs.rollback_task_definition != '' && inputs.deploy_target == 'ecs-fargate'
         run: |
           aws ecs update-service \
             --cluster "$ECS_CLUSTER" \
@@ -79,7 +85,7 @@ jobs:
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
 
       - name: Fetch approved model artifact via DVC
-        if: inputs.rollback_task_definition == ''
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target != 'ec2-ssm'
         env:
           DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
           DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
@@ -91,12 +97,12 @@ jobs:
           dvc pull artifacts/model.joblib
 
       - name: Log in to Amazon ECR
-        if: inputs.rollback_task_definition == ''
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target != 'ec2-ssm'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build, tag, and push Docker image to Amazon ECR
-        if: inputs.rollback_task_definition == ''
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target != 'ec2-ssm'
         id: build-image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -131,6 +137,62 @@ jobs:
           kubectl apply -f k8s/api-deployment.yaml -f k8s/api-service.yaml
           kubectl set image deployment/sentiment-api api="${{ steps.build-image.outputs.image }}"
           kubectl rollout status deployment/sentiment-api --timeout=180s
+
+      - name: Validate EC2 deployment inputs
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ec2-ssm'
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_SOURCE_RUN_ID: ${{ inputs.expected_source_run_id }}
+        run: |
+          if [[ ! "$EC2_INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]; then
+            echo "::error::Set the production environment variable EC2_INSTANCE_ID to the target instance ID."
+            exit 1
+          fi
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || [ "$IMAGE_TAG" = latest ]; then
+            echo "::error::EC2 deployment requires a versioned, non-latest image tag."
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_SOURCE_RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::Provide the promoted model's 32-character MLflow source run ID."
+            exit 1
+          fi
+
+      - name: Reject unsupported rollback request
+        if: inputs.rollback_task_definition != '' && inputs.deploy_target != 'ecs-fargate'
+        run: |
+          echo "::error::rollback_task_definition is supported only with deploy_target=ecs-fargate."
+          exit 1
+
+      - name: Install CloudWatch Agent on EC2
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ec2-ssm'
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          PARAMETERS="$(jq -cn '{action:["Install"],name:["AmazonCloudWatchAgent"]}')"
+          scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-ConfigureAWSPackage "$PARAMETERS"
+
+      - name: Configure CloudWatch Agent on EC2
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ec2-ssm'
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          CONFIG_B64="$(base64 -w0 monitoring/cloudwatch/amazon-cloudwatch-agent.json)"
+          COMMAND="install -d -m 0755 /opt/aws/amazon-cloudwatch-agent/etc && printf '%s' '$CONFIG_B64' | base64 -d > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json && /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s"
+          PARAMETERS="$(jq -cn --arg command "$COMMAND" '{commands:[$command]}')"
+          scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-RunShellScript "$PARAMETERS"
+
+      - name: Deploy approved GHCR image to EC2 through SSM
+        if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ec2-ssm'
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_SOURCE_RUN_ID: ${{ inputs.expected_source_run_id }}
+        run: |
+          SCRIPT_B64="$(base64 -w0 scripts/deploy_ec2.sh)"
+          IMAGE="ghcr.io/bilal-ahmed-7/mlops-sentiment-api:$IMAGE_TAG"
+          COMMAND="printf '%s' '$SCRIPT_B64' | base64 -d > /tmp/deploy_sentiment_api.sh && chmod 0700 /tmp/deploy_sentiment_api.sh && /tmp/deploy_sentiment_api.sh '$IMAGE' '$EXPECTED_SOURCE_RUN_ID'"
+          PARAMETERS="$(jq -cn --arg command "$COMMAND" '{commands:[$command]}')"
+          scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-RunShellScript "$PARAMETERS"
 
       - name: Smoke test deployed endpoint
         if: vars.DEPLOYED_API_URL != ''

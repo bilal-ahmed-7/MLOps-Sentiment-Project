@@ -1,0 +1,99 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: GitHub OIDC deploy role and CloudWatch/SSM instance profile for the sentiment API EC2 host
+Parameters:
+  AWSAccountId:
+    Type: String
+  GitHubRepo:
+    Type: String
+    Default: bilal-ahmed-7/MLOps-Sentiment-Project
+  Ec2InstanceId:
+    Type: String
+    Description: Existing EC2 instance that runs the sentiment API
+Resources:
+  GitHubEc2DeploymentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: sentiment-github-ec2-deploy
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated:
+                Fn::Sub: arn:${AWS::Partition}:iam::${AWSAccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub:
+                  Fn::Sub: repo:${GitHubRepo}:environment:production
+      Policies:
+        - PolicyName: sentiment-ec2-ssm-deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:SendCommand
+                Resource:
+                  - Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+                  - Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-ConfigureAWSPackage
+                  - Fn::Sub: arn:${AWS::Partition}:ec2:${AWS::Region}:${AWSAccountId}:instance/${Ec2InstanceId}
+              - Effect: Allow
+                Action:
+                  - ssm:GetCommandInvocation
+                Resource: "*"
+  Ec2ApiInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: sentiment-ec2-api-instance
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: sentiment-cloudwatch-agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: MLOps/SentimentAPI
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWSAccountId}:log-group:/mlops/sentiment/ec2/api:*
+  Ec2ApiInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: sentiment-ec2-api
+      Roles:
+        - Ref: Ec2ApiInstanceRole
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /mlops/sentiment/ec2/api
+      RetentionInDays: 14
+Outputs:
+  GitHubDeploymentRoleArn:
+    Description: Configure this as the production environment secret AWS_ROLE_TO_ASSUME
+    Value:
+      Fn::GetAtt:
+        - GitHubEc2DeploymentRole
+        - Arn
+  Ec2InstanceProfileName:
+    Description: Attach this instance profile to the existing EC2 instance
+    Value:
+      Ref: Ec2ApiInstanceProfile

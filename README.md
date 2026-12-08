@@ -384,15 +384,35 @@ kubectl rollout status deployment/sentiment-api
 
 ## 12. AWS Deployment & Cost Controls
 
-`.github/workflows/deploy.yml` runs on manual `workflow_dispatch` (gated by the `production` GitHub Environment),
-authenticates via AWS OIDC (`secrets.AWS_ROLE_TO_ASSUME` using the least-privilege CloudFormation template in
-`k8s/aws-iam-role-policy.yaml`), pushes to Amazon ECR, and deploys `infra/ecs-task-definition.json` to ECS Fargate
-(or `k8s/` to EKS) followed by a `/health` + `/predict` smoke test.
+The manual `Deploy` GitHub Actions workflow supports ECS Fargate/EKS and the current EC2 demo host. The EC2
+target uses GitHub OIDC plus AWS Systems Manager (no SSH private key or long-lived AWS key in GitHub), deploys
+an already-published, versioned public GHCR image, and retains the previous container for rollback. Configure
+the `production` GitHub Environment with `AWS_ROLE_TO_ASSUME` and `EC2_INSTANCE_ID`; set `AWS_REGION` to the
+instance's region. Use `ec2-ssm`, a versioned image tag such as `champion-v2-20261206` rather than `latest`,
+and the promoted model's expected MLflow source run ID. The deployment verifies that run ID before reporting
+success and restores the previous container if it doesn't match.
+
+For EC2, create the stack in `infra/ec2-deployment-iam.yaml` with the AWS account ID, repository, and instance ID.
+The account must already have the GitHub Actions OIDC provider
+(`token.actions.githubusercontent.com`). Attach the stack's `Ec2InstanceProfileName` output to the EC2 instance,
+and set its `GitHubDeploymentRoleArn` output as the production environment's `AWS_ROLE_TO_ASSUME` secret.
+The EC2 instance must be a Systems Manager managed node, have Docker installed, and be able to pull the public
+GHCR image. The workflow installs/configures the CloudWatch Agent, collecting CPU, memory, root-disk metrics and
+Docker container logs. The CloudFormation stack creates the log group with 14-day retention.
+
+The EC2 deployment script pulls the selected image before replacing the running container. It checks `/health`;
+on failure it restores the prior container. On success, the old container is kept stopped as a rollback option.
+The existing ECS/EKS workflow path remains available and authenticates via the production environment's
+`AWS_ROLE_TO_ASSUME`, pushes to ECR, and deploys `infra/ecs-task-definition.json` (or `k8s/` to EKS).
 
 Cost controls:
 - Fargate task uses minimal sizing (`256` CPU units / `512` MiB RAM).
-- Configure an AWS Budget alert (`aws budgets create-budget`) before deploying.
+- Configure and verify an AWS Budget alert before deploying; the EC2 instance and EBS storage can incur charges.
+- Restrict EC2 security-group ingress to the required client IPs and ports; never expose SSH or monitoring ports
+  broadly. Prefer SSM Session Manager over public SSH for administration.
 - Scale down or delete billable resources after demos (`aws ecs update-service --cluster sentiment-mlops --service sentiment-api --desired-count 0`).
+- For cleanup, stop or terminate the demo EC2 instance, remove its instance profile association, and delete the
+  IAM/CloudWatch CloudFormation stack only after the deployment and log evidence are no longer needed.
 
 ## 13. Security notes
 
