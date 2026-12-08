@@ -75,6 +75,14 @@ def test_ec2_deployment_uses_ssm_and_pins_cloudwatch_permissions():
     assert any(step.get("name") == "Deploy approved GHCR image to EC2 through SSM" for step in steps)
 
     template = _load("infra/ec2-deployment-iam.yaml")
+    trust = template["Resources"]["GitHubEc2DeploymentRole"]["Properties"][
+        "AssumeRolePolicyDocument"
+    ]["Statement"][0]["Condition"]["StringEquals"]
+    assert trust["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
+    assert trust["token.actions.githubusercontent.com:sub"] == {"Ref": "GitHubOIDCSubject"}
+    assert "@208356489/" in template["Parameters"]["GitHubOIDCSubject"]["Default"]
+    assert "@1458503523:environment:production" in template["Parameters"]["GitHubOIDCSubject"]["Default"]
+
     policies = template["Resources"]["GitHubEc2DeploymentRole"]["Properties"]["Policies"][0][
         "PolicyDocument"
     ]["Statement"]

@@ -3,9 +3,10 @@ Description: GitHub OIDC deploy role and CloudWatch/SSM instance profile for the
 Parameters:
   AWSAccountId:
     Type: String
-  GitHubRepo:
+  GitHubOIDCSubject:
     Type: String
-    Default: bilal-ahmed-7/MLOps-Sentiment-Project
+    Default: repo:bilal-ahmed-7@208356489/MLOps-Sentiment-Project@1458503523:environment:production
+    Description: Exact GitHub OIDC sub claim for this repository's production environment
   Ec2InstanceId:
     Type: String
     Description: Existing EC2 instance that runs the sentiment API
@@ -26,7 +27,7 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:sub:
-                  Fn::Sub: repo:${GitHubRepo}:environment:production
+                  Ref: GitHubOIDCSubject
       Policies:
         - PolicyName: sentiment-ec2-ssm-deploy
           PolicyDocument:
