@@ -192,6 +192,21 @@ The API writes one JSON line per prediction to `logs/predictions.jsonl` (numeric
 review text). The drift monitor compares them with a sample of the training data using a Kolmogorov-Smirnov test
 per feature and reports drift when more than 30% of features differ. It needs at least 30 recent predictions.
 
+To additionally scrape a deployed API, create `monitoring/prometheus/targets/ec2-demo.yml` with:
+
+```yaml
+- targets:
+    - <public-ip>:8000
+  labels:
+    deployment: ec2
+```
+
+Then start the monitoring services with `docker compose up -d prometheus grafana`. Target files in this directory
+are git-ignored because addresses are environment-specific. The deployed API's security group must allow port
+8000 from the machine running Prometheus. Grafana is at
+<http://localhost:3000>; its default local-only login is `admin` / `changeme-local-only` unless
+`GRAFANA_ADMIN_PASSWORD` is set in `.env`.
+
 ```powershell
 python -m src.monitoring.simulate_traffic --mode normal --n 100               # needs the API on :8000
 python -m src.monitoring.simulate_traffic --mode drift --n 100 --invalid 5
@@ -392,7 +407,9 @@ instance's region. Use `ec2-ssm`, a versioned image tag such as `champion-v2-202
 and the promoted model's expected MLflow source run ID. The deployment verifies that run ID before reporting
 success and restores the previous container if it doesn't match.
 
-For EC2, create the stack in `infra/ec2-deployment-iam.yaml` with the AWS account ID, repository, and instance ID.
+For EC2, create the stack in `infra/ec2-deployment-iam.yaml` with the AWS account ID and instance ID. The
+`GitHubOIDCSubject` parameter must exactly match the `sub` claim emitted for the production environment; its
+default is pinned to this repository's current immutable owner/repository IDs.
 The account must already have the GitHub Actions OIDC provider
 (`token.actions.githubusercontent.com`). Attach the stack's `Ec2InstanceProfileName` output to the EC2 instance,
 and set its `GitHubDeploymentRoleArn` output as the production environment's `AWS_ROLE_TO_ASSUME` secret.

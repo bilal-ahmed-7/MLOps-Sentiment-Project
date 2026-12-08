@@ -169,7 +169,7 @@ jobs:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
         run: |
           PARAMETERS="$(jq -cn '{action:["Install"],name:["AmazonCloudWatchAgent"]}')"
-          scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-ConfigureAWSPackage "$PARAMETERS"
+          bash scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-ConfigureAWSPackage "$PARAMETERS"
 
       - name: Configure CloudWatch Agent on EC2
         if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ec2-ssm'
@@ -179,7 +179,7 @@ jobs:
           CONFIG_B64="$(base64 -w0 monitoring/cloudwatch/amazon-cloudwatch-agent.json)"
           COMMAND="install -d -m 0755 /opt/aws/amazon-cloudwatch-agent/etc && printf '%s' '$CONFIG_B64' | base64 -d > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json && /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s"
           PARAMETERS="$(jq -cn --arg command "$COMMAND" '{commands:[$command]}')"
-          scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-RunShellScript "$PARAMETERS"
+          bash scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-RunShellScript "$PARAMETERS"
 
       - name: Deploy approved GHCR image to EC2 through SSM
         if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'ec2-ssm'
@@ -192,7 +192,7 @@ jobs:
           IMAGE="ghcr.io/bilal-ahmed-7/mlops-sentiment-api:$IMAGE_TAG"
           COMMAND="printf '%s' '$SCRIPT_B64' | base64 -d > /tmp/deploy_sentiment_api.sh && chmod 0700 /tmp/deploy_sentiment_api.sh && /tmp/deploy_sentiment_api.sh '$IMAGE' '$EXPECTED_SOURCE_RUN_ID'"
           PARAMETERS="$(jq -cn --arg command "$COMMAND" '{commands:[$command]}')"
-          scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-RunShellScript "$PARAMETERS"
+          bash scripts/run_ssm_command.sh "$INSTANCE_ID" AWS-RunShellScript "$PARAMETERS"
 
       - name: Smoke test deployed endpoint
         if: vars.DEPLOYED_API_URL != ''
