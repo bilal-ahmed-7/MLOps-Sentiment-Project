@@ -12,7 +12,7 @@
 
 ## 2. Version Control, DVC & Reproducibility
 - GitHub repository (`bilal-ahmed-7/MLOps-Sentiment-Project`) using feature branches and PRs (`feature/kfp-mlflow-promotion`, `fix/api-registry`, etc.).
-- DVC (`dvc.yaml`, `dvc.lock`) manages `preprocess` and `train` stages, tracking `data/raw/imdb_reviews.csv`, `data/processed/{train,val,test}.csv`, `artifacts/model.joblib`, and `artifacts/hf_finetuned/`.
+- DVC (`dvc.yaml`, `dvc.lock`) manages `preprocess` and `train` stages, tracking `data/raw/imdb_reviews.csv`, `data/processed/{train,val,test}.csv`, and `artifacts/model.joblib`. The Hugging Face fine-tune is run on demand with `python -m src.models.hf_finetune`; it is not a DVC stage.
 - Earlier dataset and code versions can be recovered via `git checkout <commit>` followed by `dvc checkout` / `dvc pull`.
 - Merge conflicts on `.dvc` or `dvc.lock` files are resolved by selecting the authoritative branch pointer, running `dvc checkout`, and re-running `dvc repro` when upstream code or parameters changed.
 
@@ -55,14 +55,14 @@
 - **BentoML Serving (`src/serving/bentoml_service.py`, `bentofile.yaml`, `docker/Dockerfile.bentoml`)**:
   - `SentimentService` wraps `load_model_bundle()`, `clean_text()`, and `parse_texts()` to expose `/health`, `/model-info`, and `/predict` with consistent validation and HTTP error handling.
 - **Docker & Compose (`docker-compose.yml`, `docker-compose.airflow.yml`)**:
-  - Runs API, MLflow + PostgreSQL, Prometheus, Pushgateway, Grafana, and Airflow locally with localhost-bound ports and non-root containers (`no-new-privileges:true`, `cap_drop: ALL`).
+  - Runs API, MLflow + PostgreSQL, Prometheus, Pushgateway, Grafana, and Airflow locally with localhost-bound ports. The API container is hardened (non-root, `no-new-privileges:true`, `cap_drop: ALL`); the other services use their upstream images' defaults.
 - **Kubernetes Scaling (`k8s/`)**:
   - `k8s/api-deployment.yaml`: 3 replicas, `RollingUpdate` (`maxUnavailable: 1`, `maxSurge: 1`), `readinessProbe` and `livenessProbe` on `/health:8000`, CPU/memory requests & limits, non-root `securityContext`, `readOnlyRootFilesystem: true` with `/tmp` `emptyDir`.
   - `k8s/api-service.yaml`: LoadBalancer service mapping port 80 to `http` (8000).
 - **CI/CD & AWS Cloud (`/.github/workflows/ci.yml`, `/.github/workflows/deploy.yml`, `infra/ecs-task-definition.json`, `k8s/aws-iam-role-policy.yaml`)**:
   - CI runs `ruff`, `pytest`, `pip-audit`, `bandit`, orchestration tests, Feast/BentoML/K8s tests, Docker build + smoke test, Trivy scan, and GHCR publish on `main`.
-  - CD (`deploy.yml`) uses `workflow_dispatch` with GitHub `production` environment approval, OIDC AWS authentication (`aws-actions/configure-aws-credentials@v4` with repo-scoped `sub` condition), ECR push, ECS Fargate (or EKS) deploy, rollback support (`rollback_task_definition`), and post-deploy smoke testing.
-  - **AWS Cost & Cleanup Controls**: Uses minimal Fargate sizing (`256` CPU / `512` MiB), AWS Budgets alerts before deployment, and `aws ecs update-service --desired-count 0` / stack teardown commands after demonstrations.
+  - CD (`deploy.yml`) uses `workflow_dispatch` with GitHub `production` environment approval, OIDC AWS authentication (`aws-actions/configure-aws-credentials@v4`; the IAM trust policies match an exact `environment:production` subject, the OIDC token is granted to the deploy job only, and deploys run only from `main`), ECR push, ECS Fargate (or EKS) deploy, rollback support (`rollback_task_definition`), and post-deploy smoke testing.
+  - **AWS Cost & Cleanup Controls**: Uses minimal Fargate sizing (`256` CPU / `512` MiB), and two manual steps documented in the README: create an AWS Budgets alert before deploying, and scale the ECS service to zero (`aws ecs update-service --desired-count 0`) after demonstrations. Neither is automated in this repository.
 
 ## 7. Monitoring, Drift Detection & Automated Retraining
 - **Prometheus & Grafana (`monitoring/`)**:
@@ -70,13 +70,13 @@
   - Alert rules (`monitoring/prometheus/alert_rules.yml`): `HighErrorRate` (>5% 5xx), `HighLatencyP95` (>500ms), `ApiDown`, `ModelNotLoaded`, `HighValidationFailureRate`, `InputDataDrift`, and `DriftMonitorStale`.
 - **Drift & Webhook (`src/monitoring/monitor.py`)**:
   - Runs two-sample KS tests across all 6 text features against `data/processed/train.csv` (drift when >30% of features shift below `p < 0.05`, minimum 30 rows).
-  - Supports `--pushgateway`, `--labels` (ground-truth evaluation when labels arrive), and `--airflow-webhook` to trigger Airflow retraining automatically upon drift.
+  - Supports `--pushgateway`, `--labels` (ground-truth evaluation when labels arrive), and `--airflow-webhook` to trigger Airflow retraining automatically upon drift. The local Airflow stack enables Basic auth for a dedicated `drift-monitor` user (role `User`); the monitor accepts only http(s) URLs and refuses to send credentials over plain http beyond this machine. The DAG must be unpaused once for triggered runs to execute.
 
 ## 8. Security, Privacy, Ethics & Risk Assessment
 - **Implemented Controls**:
   - Secrets are never committed (`.env`, `.dvc/config.local` git-ignored; OIDC + GitHub Secrets for CI/CD; Kubernetes Secret for DVC in KFP).
   - Review text is excluded from `logs/predictions.jsonl`, application logs, and the Feast feature store.
-  - Containers run as non-root UID 1000 with dropped Linux capabilities; input sizes and types are strictly validated.
+  - The API container and the Kubernetes pod run as non-root UID 1000 with dropped Linux capabilities; input sizes and types are strictly validated.
   - Dataset citation and license notes are documented in `README.md` (Maas et al., 2011; IMDB Large Movie Review Dataset).
 - **Project-Specific Risks & Mitigations**:
   1. **Model Pickle / Deserialization Execution Risk**: `artifacts/model.joblib` uses pickle serialization, which can execute arbitrary code if tampered with. *Mitigation*: Only load models produced by the verified DVC/MLflow pipeline, enforce `contents: read` permissions and DagsHub token secrets in CI, and migrate to SafeTensors for Hugging Face challengers.
