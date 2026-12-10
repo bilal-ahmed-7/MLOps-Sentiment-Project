@@ -16,6 +16,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -131,6 +132,23 @@ def push_metrics(report: dict, url: str) -> bool:
         return False
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+
+
+def webhook_url_problem(url: str, has_credentials: bool) -> str | None:
+    """Why `url` must not be used for the webhook, or None if it is acceptable.
+
+    urllib also opens file:// and ftp:// URLs, so only http and https are allowed. Basic-auth
+    credentials are base64, not encrypted, so they may travel over plain http only to this machine.
+    """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return "the URL must be an absolute http or https URL"
+    if has_credentials and parsed.scheme == "http" and parsed.hostname not in LOCAL_HOSTS:
+        return "credentials must not be sent over plain http to a non-local host; use https"
+    return None
+
+
 def trigger_airflow_webhook(
     report: dict,
     webhook_url: str,
@@ -156,7 +174,11 @@ def trigger_airflow_webhook(
     if user and secret:
         token = base64.b64encode(f"{user}:{secret}".encode("utf-8")).decode("ascii")
         headers["Authorization"] = f"Basic {token}"
-    request = urllib.request.Request(webhook_url, data=payload, headers=headers, method="POST")
+    problem = webhook_url_problem(webhook_url, has_credentials="Authorization" in headers)
+    if problem:
+        logger.error("Not triggering the Airflow webhook: %s", problem)
+        return False
+    request = urllib.request.Request(webhook_url, data=payload, headers=headers, method="POST")  # nosec B310 - scheme checked above
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return 200 <= response.status < 300
