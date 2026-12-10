@@ -57,7 +57,7 @@ def _actions(statement: dict) -> list[str]:
 
 
 def test_aws_iam_template_trusts_only_the_production_environment():
-    cfn = _load("k8s/aws-iam-role-policy.yaml")
+    cfn = _load("infra/ecs-eks-deployment-iam.yaml")
     trust = cfn["Resources"]["DeploymentRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]
     condition = trust["Condition"]
     assert "StringLike" not in condition, "a wildcard subject would trust every branch and pull request"
@@ -68,7 +68,7 @@ def test_aws_iam_template_trusts_only_the_production_environment():
 
 
 def test_aws_iam_template_grants_what_the_ecs_and_eks_deploy_steps_need_and_nothing_else():
-    statements = _statements(_load("k8s/aws-iam-role-policy.yaml"))
+    statements = _statements(_load("infra/ecs-eks-deployment-iam.yaml"))
     by_action = {action: stmt for stmt in statements for action in _actions(stmt)}
 
     # ECS has no resource-level permissions for these actions, and nothing else may use "*" except ECR login.
@@ -91,7 +91,7 @@ def test_aws_iam_template_grants_what_the_ecs_and_eks_deploy_steps_need_and_noth
 
 
 def test_deployed_task_definition_roles_match_the_roles_the_template_can_pass():
-    template = _load("k8s/aws-iam-role-policy.yaml")["Parameters"]
+    template = _load("infra/ecs-eks-deployment-iam.yaml")["Parameters"]
     task_definition = (ROOT / "infra/ecs-task-definition.json").read_text(encoding="utf-8")
     assert f"role/{template['TaskRoleName']['Default']}\"" in task_definition
     assert f"role/{template['TaskExecutionRoleName']['Default']}\"" in task_definition

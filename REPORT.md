@@ -12,7 +12,7 @@
 
 ## 2. Version Control, DVC & Reproducibility
 - GitHub repository (`bilal-ahmed-7/MLOps-Sentiment-Project`) using feature branches and PRs (`feature/kfp-mlflow-promotion`, `fix/api-registry`, etc.).
-- DVC (`dvc.yaml`, `dvc.lock`) manages `preprocess` and `train` stages, tracking `data/raw/imdb_reviews.csv`, `data/processed/{train,val,test}.csv`, and `artifacts/model.joblib`. The Hugging Face fine-tune is run on demand with `python -m src.models.hf_finetune`; it is not a DVC stage.
+- DVC (`dvc.yaml`, `dvc.lock`) manages `preprocess` and `train` stages, tracking `data/raw/imdb_reviews.csv`, `data/processed/{train,val,test}.csv`, and `artifacts/model.joblib`. The fine-tuned Hugging Face model directory `artifacts/hf_finetuned/` is tracked through its own pointer, `artifacts/hf_finetuned.dvc`; the fine-tune itself is run on demand with `python -m src.models.hf_finetune` and is not a stage of `dvc.yaml`.
 - Earlier dataset and code versions can be recovered via `git checkout <commit>` followed by `dvc checkout` / `dvc pull`.
 - Merge conflicts on `.dvc` or `dvc.lock` files are resolved by selecting the authoritative branch pointer, running `dvc checkout`, and re-running `dvc repro` when upstream code or parameters changed.
 
@@ -59,7 +59,7 @@
 - **Kubernetes Scaling (`k8s/`)**:
   - `k8s/api-deployment.yaml`: 3 replicas, `RollingUpdate` (`maxUnavailable: 1`, `maxSurge: 1`), `readinessProbe` and `livenessProbe` on `/health:8000`, CPU/memory requests & limits, non-root `securityContext`, `readOnlyRootFilesystem: true` with `/tmp` `emptyDir`.
   - `k8s/api-service.yaml`: LoadBalancer service mapping port 80 to `http` (8000).
-- **CI/CD & AWS Cloud (`/.github/workflows/ci.yml`, `/.github/workflows/deploy.yml`, `infra/ecs-task-definition.json`, `k8s/aws-iam-role-policy.yaml`)**:
+- **CI/CD & AWS Cloud (`/.github/workflows/ci.yml`, `/.github/workflows/deploy.yml`, `infra/ecs-task-definition.json`, `infra/ecs-eks-deployment-iam.yaml`, `infra/ec2-deployment-iam.yaml`)**:
   - CI runs `ruff`, `pytest`, `pip-audit`, `bandit`, orchestration tests, Feast/BentoML/K8s tests, Docker build + smoke test, Trivy scan, and GHCR publish on `main`.
   - CD (`deploy.yml`) uses `workflow_dispatch` with GitHub `production` environment approval, OIDC AWS authentication (`aws-actions/configure-aws-credentials@v4`; the IAM trust policies match an exact `environment:production` subject, the OIDC token is granted to the deploy job only, and deploys run only from `main`), ECR push, ECS Fargate (or EKS) deploy, rollback support (`rollback_task_definition`), and post-deploy smoke testing.
   - **AWS Cost & Cleanup Controls**: Uses minimal Fargate sizing (`256` CPU / `512` MiB), and two manual steps documented in the README: create an AWS Budgets alert before deploying, and scale the ECS service to zero (`aws ecs update-service --desired-count 0`) after demonstrations. Neither is automated in this repository.
@@ -89,3 +89,19 @@
 | **Student 1 — Data & ML Engineering** | Dataset selection, Pandera validation (`src/data/`), preprocessing (`src/features/`), Feast feature store (`feature_store/`), DVC data versioning, baseline/HF training & MLflow tracking (`src/models/`). |
 | **Student 2 — MLOps & Automation Engineering** | Git/DagsHub workflow, DVC pipeline (`dvc.yaml`), Apache Airflow DAG (`pipelines/airflow/`), Kubeflow Pipelines (`pipelines/kubeflow/`), Pytest suite (`tests/`), GitHub Actions CI/CD (`.github/workflows/`). |
 | **Student 3 — Deployment & Reliability Engineering** | Flask REST API (`src/serving/app.py`), BentoML service (`src/serving/bentoml_service.py`), Docker/Compose (`docker/`), Kubernetes manifests (`k8s/`), AWS ECR/ECS/IAM deployment (`infra/`), Prometheus/Grafana/drift monitoring (`monitoring/`, `src/monitoring/`). |
+
+## 10. Hand-off Notes
+
+This section replaces the former `CODEX.md` change log: the operational decisions that are still true, and what is still open.
+
+**Decisions that shape how the system behaves**
+- The fine-tuned Hugging Face model is evaluated and logged but never replaces the Flask champion automatically. The Flask loader serves scikit-learn MLflow models only; `eligible_for_bentoml_promotion` in `artifacts/hf_finetune_report.json` is the signal for a human to move it to the BentoML service.
+- Neither the Airflow DAG nor the Kubeflow pipeline deploys anything. They train, apply the quality gate and champion comparison, and update MLflow aliases; promoting a model to serving is a separate, approval-gated `Deploy` run.
+- The Kubeflow SDK and Kubernetes extension are pinned to `2.18.2`, matching the standalone backend manifest. kfp lives in its own environment (`requirements/orchestration.txt`) because its dependencies conflict with Airflow's.
+- The pipeline image receives DVC metadata and the raw-data pointer but never the dataset, `.dvc/config.local` credentials or model artifacts (`.dockerignore`, `docker/Dockerfile.ml`).
+- A model version that an operator rolled back is not promoted again by re-registering the same run; train a new run instead.
+
+**Open items at hand-off**
+- `dvc.lock` is out of date (`configs/pipeline_config.yaml`, `configs/model_params.yaml`, and the dependencies added to `dvc.yaml`). Run `dvc repro`, commit the new lock, and `dvc push` if the model hash changed.
+- Enable branch protection on `main` requiring the `quality` and `orchestration` checks, and delete merged branches.
+- Not hardened yet: `k8s/api-deployment.yaml` uses the `:latest` tag and the service is a public `LoadBalancer`; `scripts/deploy_ec2.sh` publishes port 8000 on all interfaces; GitHub Actions are pinned by tag, not by commit SHA; `bentofile.yaml` repeats pins that `requirements/api.txt` also holds.
