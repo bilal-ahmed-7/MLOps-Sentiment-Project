@@ -116,3 +116,30 @@ def test_registration_candidate_fails_clearly_when_no_run_exists(client, tmp_pat
     _write_run_files(tmp_path, monkeypatch, "0" * 32)
     with pytest.raises(RuntimeError, match="No usable MLflow run"):
         get_registration_candidate(client, allow_tuning_winner=True)
+
+
+def test_registering_a_rolled_back_run_again_does_not_undo_the_rollback(client):
+    first_run, second_run = _logged_run(), _logged_run()
+    first = register_and_gate(first_run, 0.90, 0.85, client)
+    second = register_and_gate(second_run, 0.92, 0.85, client)
+    rollback(client)
+    assert get_by_alias(client, CHAMPION).version == first["version"]
+
+    again = register_and_gate(second_run, 0.92, 0.85, client)  # e.g. a CI re-run with the same metrics.json
+
+    assert again["decision"] == "already_registered_rolled_back"
+    assert again["version"] == second["version"]
+    assert get_by_alias(client, CHAMPION).version == first["version"]
+    assert get_by_alias(client, PREVIOUS).version == second["version"]
+
+
+def test_a_new_better_run_can_still_replace_the_champion_after_a_rollback(client):
+    first_run, second_run, third_run = _logged_run(), _logged_run(), _logged_run()
+    register_and_gate(first_run, 0.90, 0.85, client)
+    register_and_gate(second_run, 0.92, 0.85, client)
+    rollback(client)
+
+    third = register_and_gate(third_run, 0.95, 0.85, client)
+
+    assert third["decision"] == "promoted"
+    assert get_by_alias(client, CHAMPION).version == third["version"]
