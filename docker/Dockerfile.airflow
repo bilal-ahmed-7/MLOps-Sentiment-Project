@@ -17,9 +17,9 @@ RUN pip install --no-cache-dir --constraint "${AIRFLOW_CONSTRAINTS}" scipy prome
 
 # kfp needs protobuf >= 6.33 and urllib3 2.8, while Airflow pins older versions, so kfp gets its
 # own virtual environment. The DAG calls it through subprocesses (see KFP_PYTHON in the DAG).
-COPY requirements-orchestration.txt /tmp/requirements-orchestration.txt
+COPY requirements/orchestration.txt /tmp/requirements/orchestration.txt
 RUN python -m venv /home/airflow/kfp-venv \
-    && /home/airflow/kfp-venv/bin/pip install --no-cache-dir -r /tmp/requirements-orchestration.txt
+    && /home/airflow/kfp-venv/bin/pip install --no-cache-dir -r /tmp/requirements/orchestration.txt
 
 COPY --chown=airflow:root pipelines/ /opt/airflow/project/pipelines/
 COPY --chown=airflow:root src/ /opt/airflow/project/src/

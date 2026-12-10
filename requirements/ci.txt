@@ -1,5 +1,5 @@
 # Dependencies needed by the CI test job (no torch / airflow / feast: they are not needed for tests).
-# pandas and mlflow match requirements.txt; pytest and ruff match requirements-dev.txt
+# pandas and mlflow match requirements/base.txt; pytest and ruff match requirements/dev.txt
 # (tests/test_requirements_consistency.py enforces all four).
 pandas==3.1.2
 pyyaml
@@ -11,8 +11,8 @@ prometheus-client
 pytest==9.2.0
 ruff==0.17.6
 
-# Model-affecting packages: pinned IDENTICALLY in requirements.txt, requirements-ci.txt and
-# requirements-api.txt (tests/test_requirements_consistency.py enforces this). The saved
+# Model-affecting packages: pinned IDENTICALLY in requirements/base.txt, requirements/ci.txt and
+# requirements/api.txt (tests/test_requirements_consistency.py enforces this). The saved
 # model file (joblib/pickle) is sensitive to these versions.
 scikit-learn==1.9.1
 numpy==2.4.6

@@ -14,8 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 
 # kfp is installed here, at the version the pipeline is compiled with, so lightweight KFP
 # components do not download it again every time a task starts.
-COPY requirements.txt requirements-orchestration.txt ./
-RUN pip install -r requirements.txt -r requirements-orchestration.txt
+COPY requirements/base.txt requirements/orchestration.txt requirements/
+RUN pip install -r requirements/base.txt -r requirements/orchestration.txt
 
 COPY configs/ configs/
 COPY dvc.yaml dvc.lock ./
