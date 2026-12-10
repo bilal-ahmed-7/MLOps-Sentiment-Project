@@ -1,7 +1,8 @@
-# Least-privilege AWS IAM role/policy template for GitHub Actions OIDC deployment and ECS/EKS runtime.
-# Replace parameters (AWSAccountId, GitHubRepo, ModelArtifactBucket) before deploying.
+# AWS IAM role/policy template for GitHub Actions OIDC deployment to ECS Fargate or EKS.
+# It creates only the deployment role. The ECS task role and task execution role must already exist
+# (their names are parameters below). Replace AWSAccountId before deploying.
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Least-privilege deployment and runtime IAM roles for the sentiment MLOps API
+Description: GitHub OIDC deployment role for the sentiment MLOps API (ECS Fargate or EKS)
 Parameters:
   AWSAccountId:
     Type: String
@@ -14,8 +15,16 @@ Parameters:
   ServiceName:
     Type: String
     Default: sentiment-api
-  ModelArtifactBucket:
+  TaskRoleName:
     Type: String
+    Default: sentiment-ecs-task-role
+  TaskExecutionRoleName:
+    Type: String
+    Default: ecsTaskExecutionRole
+  GitHubEnvironment:
+    Type: String
+    Default: production
+    Description: The GitHub Environment the deploy job runs in; only this environment may assume the role
 Resources:
   DeploymentRole:
     Type: AWS::IAM::Role
@@ -31,9 +40,8 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-              StringLike:
                 token.actions.githubusercontent.com:sub:
-                  Fn::Sub: repo:${GitHubRepo}:*
+                  Fn::Sub: repo:${GitHubRepo}:environment:${GitHubEnvironment}
   DeploymentPolicy:
     Type: AWS::IAM::Policy
     Properties:
@@ -58,30 +66,31 @@ Resources:
               - ecr:CompleteLayerUpload
             Resource:
               Fn::Sub: arn:${AWS::Partition}:ecr:${AWS::Region}:${AWSAccountId}:repository/${ServiceName}
+          # ECS does not support resource-level permissions for these two actions, so "*" is required.
+          - Effect: Allow
+            Action:
+              - ecs:DescribeTaskDefinition
+              - ecs:RegisterTaskDefinition
+            Resource: "*"
           - Effect: Allow
             Action:
               - ecs:DescribeServices
-              - ecs:DescribeTaskDefinition
-              - ecs:RegisterTaskDefinition
               - ecs:UpdateService
             Resource:
-              - Fn::Sub: arn:${AWS::Partition}:ecs:${AWS::Region}:${AWSAccountId}:service/${ClusterName}/${ServiceName}
-              - Fn::Sub: arn:${AWS::Partition}:ecs:${AWS::Region}:${AWSAccountId}:task-definition/${ServiceName}:*
+              Fn::Sub: arn:${AWS::Partition}:ecs:${AWS::Region}:${AWSAccountId}:service/${ClusterName}/${ServiceName}
+          # Registering a task definition passes both of its roles to ECS.
           - Effect: Allow
             Action:
               - iam:PassRole
             Resource:
-              Fn::Sub: arn:${AWS::Partition}:iam::${AWSAccountId}:role/sentiment-ecs-task-role
+              - Fn::Sub: arn:${AWS::Partition}:iam::${AWSAccountId}:role/${TaskRoleName}
+              - Fn::Sub: arn:${AWS::Partition}:iam::${AWSAccountId}:role/${TaskExecutionRoleName}
+            Condition:
+              StringEquals:
+                iam:PassedToService: ecs-tasks.amazonaws.com
+          # Needed by `aws eks update-kubeconfig` on the EKS path.
           - Effect: Allow
             Action:
-              - s3:GetObject
-              - s3:ListBucket
+              - eks:DescribeCluster
             Resource:
-              - Fn::Sub: arn:${AWS::Partition}:s3:::${ModelArtifactBucket}
-              - Fn::Sub: arn:${AWS::Partition}:s3:::${ModelArtifactBucket}/*
-          - Effect: Allow
-            Action:
-              - logs:CreateLogStream
-              - logs:PutLogEvents
-            Resource:
-              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWSAccountId}:log-group:/ecs/${ServiceName}:*
+              Fn::Sub: arn:${AWS::Partition}:eks:${AWS::Region}:${AWSAccountId}:cluster/${ClusterName}

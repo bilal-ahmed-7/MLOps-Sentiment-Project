@@ -58,6 +58,10 @@ for attempt in $(seq 1 30); do
       exit 1
     fi
     echo "Deployment healthy. Previous container retained as $BACKUP."
+    # Keep the two newest backups (names sort by timestamp) so the disk does not fill over many deployments.
+    docker ps -a --filter "name=^sentiment-api-previous-" --format '{{.Names}}' \
+      | sort -r | tail -n +3 | xargs -r docker rm -f >/dev/null || true
+    docker image prune -f >/dev/null || true
     printf '%s\n' "$MODEL_INFO"
     exit 0
   fi

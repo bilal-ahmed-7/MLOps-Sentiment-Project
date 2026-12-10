@@ -28,12 +28,13 @@ on:
         default: ""
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   verify-before-deploy:
     name: Pre-deploy quality and manifest checks
+    # Production is only ever deployed from reviewed code on main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -59,6 +60,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 25
+    permissions:
+      id-token: write   # AWS OIDC only; the quality job above does not need it
+      contents: read
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'sentiment-api' }}
@@ -69,6 +73,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Inputs are untrusted text. They are validated here and reach shell commands only as environment
+      # variables, never by expression interpolation into a script.
+      - name: Validate workflow inputs
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ROLLBACK_TASK_DEFINITION: ${{ inputs.rollback_task_definition }}
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::image_tag must be 1-128 characters of letters, digits, '_', '.' or '-'."
+            exit 1
+          fi
+          if [ -n "$ROLLBACK_TASK_DEFINITION" ] && [[ ! "$ROLLBACK_TASK_DEFINITION" =~ ^[A-Za-z0-9:/_.-]{1,512}$ ]]; then
+            echo "::error::rollback_task_definition must be a task-definition family:revision or ARN."
+            exit 1
+          fi
+
       - name: Authenticate to AWS via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -77,11 +97,13 @@ jobs:
 
       - name: Roll back ECS service when rollback_task_definition is provided
         if: inputs.rollback_task_definition != '' && inputs.deploy_target == 'ecs-fargate'
+        env:
+          ROLLBACK_TASK_DEFINITION: ${{ inputs.rollback_task_definition }}
         run: |
           aws ecs update-service \
             --cluster "$ECS_CLUSTER" \
             --service "$ECS_SERVICE" \
-            --task-definition "${{ inputs.rollback_task_definition }}"
+            --task-definition "$ROLLBACK_TASK_DEFINITION"
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
 
       - name: Fetch approved model artifact via DVC
@@ -132,10 +154,14 @@ jobs:
 
       - name: Deploy to Amazon EKS
         if: inputs.rollback_task_definition == '' && inputs.deploy_target == 'eks'
+        env:
+          IMAGE: ${{ steps.build-image.outputs.image }}
         run: |
           aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER"
-          kubectl apply -f k8s/api-deployment.yaml -f k8s/api-service.yaml
-          kubectl set image deployment/sentiment-api api="${{ steps.build-image.outputs.image }}"
+          # Substitute the image before applying so the cluster performs one rollout, of the image just pushed,
+          # instead of first rolling out the manifest's placeholder image and then replacing it.
+          sed -E "s|^([[:space:]]*image:).*|\1 ${IMAGE}|" k8s/api-deployment.yaml | kubectl apply -f -
+          kubectl apply -f k8s/api-service.yaml
           kubectl rollout status deployment/sentiment-api --timeout=180s
 
       - name: Validate EC2 deployment inputs
