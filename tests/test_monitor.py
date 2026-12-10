@@ -112,3 +112,25 @@ def test_airflow_webhook_triggers_only_on_drift(monkeypatch):
         password="p",
     )
     assert ok is True and len(called) == 1 and called[0][1].startswith("Basic ")
+
+
+BAD_WEBHOOK_URLS = ["file:///etc/passwd", "ftp://example.com/x", "localhost:8080/api", "http:///nohost", ""]
+
+
+@pytest.mark.parametrize("url", BAD_WEBHOOK_URLS)
+def test_airflow_webhook_refuses_non_http_urls(monkeypatch, url):
+    monkeypatch.setattr(monitor.urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not open the URL"))
+    assert monitor.trigger_airflow_webhook({"dataset_drift": True}, url) is False
+
+
+def test_airflow_webhook_never_sends_credentials_over_plain_http_to_other_hosts(monkeypatch):
+    monkeypatch.setattr(monitor.urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not open the URL"))
+    sent = monitor.trigger_airflow_webhook(
+        {"dataset_drift": True}, "http://airflow.example.com/api/v1/dags/d/dagRuns", username="u", password="p"
+    )
+    assert sent is False
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8080/x", "http://host.docker.internal:8080/x", "https://airflow.example.com/x"])
+def test_airflow_webhook_allows_local_http_and_any_https_with_credentials(url):
+    assert monitor.webhook_url_problem(url, has_credentials=True) is None

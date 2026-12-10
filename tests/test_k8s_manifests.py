@@ -1,6 +1,10 @@
 """Validate Kubernetes deployment/service manifests and least-privilege AWS IAM template."""
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,29 +45,99 @@ def test_k8s_service_matches_deployment_selector():
     assert port["port"] == 80 and port["targetPort"] == "http"
 
 
-def test_aws_iam_template_enforces_oidc_repo_condition_and_scoped_resources():
-    cfn = _load("k8s/aws-iam-role-policy.yaml")
-    role = cfn["Resources"]["DeploymentRole"]["Properties"]
-    condition = role["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]
-    assert "StringLike" in condition
-    assert "token.actions.githubusercontent.com:sub" in condition["StringLike"]
+WILDCARD_ACTIONS = {"ecr:GetAuthorizationToken", "ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"}
 
-    statements = cfn["Resources"]["DeploymentPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+
+def _statements(cfn: dict) -> list[dict]:
+    return cfn["Resources"]["DeploymentPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+
+
+def _actions(statement: dict) -> list[str]:
+    return statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+
+
+def test_aws_iam_template_trusts_only_the_production_environment():
+    cfn = _load("k8s/aws-iam-role-policy.yaml")
+    trust = cfn["Resources"]["DeploymentRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]
+    condition = trust["Condition"]
+    assert "StringLike" not in condition, "a wildcard subject would trust every branch and pull request"
+    assert condition["StringEquals"]["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
+    subject = condition["StringEquals"]["token.actions.githubusercontent.com:sub"]["Fn::Sub"]
+    assert subject == "repo:${GitHubRepo}:environment:${GitHubEnvironment}"
+    assert cfn["Parameters"]["GitHubEnvironment"]["Default"] == "production"
+
+
+def test_aws_iam_template_grants_what_the_ecs_and_eks_deploy_steps_need_and_nothing_else():
+    statements = _statements(_load("k8s/aws-iam-role-policy.yaml"))
+    by_action = {action: stmt for stmt in statements for action in _actions(stmt)}
+
+    # ECS has no resource-level permissions for these actions, and nothing else may use "*" except ECR login.
+    assert by_action["ecs:RegisterTaskDefinition"]["Resource"] == "*"
+    assert by_action["ecs:DescribeTaskDefinition"]["Resource"] == "*"
     for stmt in statements:
-        actions = stmt["Action"] if isinstance(stmt["Action"], list) else [stmt["Action"]]
         if stmt["Resource"] == "*":
-            assert actions == ["ecr:GetAuthorizationToken"]
+            assert set(_actions(stmt)) <= WILDCARD_ACTIONS
+
+    # Registering the task definition passes both of its roles, and only to ECS tasks.
+    pass_role = by_action["iam:PassRole"]
+    assert len(pass_role["Resource"]) == 2
+    assert any("${TaskExecutionRoleName}" in r["Fn::Sub"] for r in pass_role["Resource"])
+    assert any("${TaskRoleName}" in r["Fn::Sub"] for r in pass_role["Resource"])
+    assert pass_role["Condition"]["StringEquals"]["iam:PassedToService"] == "ecs-tasks.amazonaws.com"
+
+    assert "eks:DescribeCluster" in by_action  # `aws eks update-kubeconfig`
+    # The deployer neither reads model files from S3 nor writes logs; the image carries the model.
+    assert not any(a.startswith(("s3:", "logs:")) for stmt in statements for a in _actions(stmt))
+
+
+def test_deployed_task_definition_roles_match_the_roles_the_template_can_pass():
+    template = _load("k8s/aws-iam-role-policy.yaml")["Parameters"]
+    task_definition = (ROOT / "infra/ecs-task-definition.json").read_text(encoding="utf-8")
+    assert f"role/{template['TaskRoleName']['Default']}\"" in task_definition
+    assert f"role/{template['TaskExecutionRoleName']['Default']}\"" in task_definition
 
 
 def test_deploy_workflow_uses_oidc_and_ecs_task_definition():
     deploy = _load(".github/workflows/deploy.yml")
-    assert deploy["permissions"]["id-token"] == "write"
+    assert deploy["jobs"]["deploy-aws"]["permissions"]["id-token"] == "write"
     steps = deploy["jobs"]["deploy-aws"]["steps"]
     uses = [step.get("uses", "") for step in steps]
     assert any("aws-actions/configure-aws-credentials" in u for u in uses)
     assert any("aws-actions/amazon-ecr-login" in u for u in uses)
     assert any("aws-actions/amazon-ecs-deploy-task-definition" in u for u in uses)
     assert (ROOT / "infra/ecs-task-definition.json").exists()
+
+
+def test_deploy_workflow_grants_the_oidc_token_only_to_the_deploy_job_and_only_runs_from_main():
+    deploy = _load(".github/workflows/deploy.yml")
+    assert "id-token" not in deploy["permissions"]
+    assert "id-token" not in deploy["jobs"]["verify-before-deploy"].get("permissions", {})
+    assert deploy["jobs"]["verify-before-deploy"]["if"] == "github.ref == 'refs/heads/main'"
+    assert deploy["jobs"]["deploy-aws"]["needs"] == "verify-before-deploy"  # skipped together with it
+
+
+UNTRUSTED_EXPRESSIONS = ("inputs.", "github.event", "github.head_ref", "steps.")
+
+
+def test_no_workflow_interpolates_untrusted_expressions_into_shell_scripts():
+    """`${{ ... }}` is pasted into the script text before the shell runs, so a crafted input becomes code."""
+    offenders = []
+    for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for job_name, job in _load(f".github/workflows/{workflow.name}")["jobs"].items():
+            for step in job.get("steps", []):
+                script = step.get("run", "")
+                for expression in re.findall(r"\$\{\{(.*?)\}\}", script):
+                    if any(marker in expression for marker in UNTRUSTED_EXPRESSIONS):
+                        offenders.append(f"{workflow.name}:{job_name}:{step.get('name')}: {expression.strip()}")
+    assert not offenders, "pass these through env: instead\n" + "\n".join(offenders)
+
+
+def test_deploy_workflow_validates_image_tag_and_rollback_input_before_using_them():
+    steps = _load(".github/workflows/deploy.yml")["jobs"]["deploy-aws"]["steps"]
+    names = [step.get("name") for step in steps]
+    assert names.index("Validate workflow inputs") < names.index("Authenticate to AWS via OIDC")
+    script = next(step for step in steps if step.get("name") == "Validate workflow inputs")["run"]
+    assert "IMAGE_TAG" in script and "ROLLBACK_TASK_DEFINITION" in script
 
 
 def test_ec2_deployment_uses_ssm_and_pins_cloudwatch_permissions():
@@ -109,3 +183,38 @@ def test_ec2_deployment_script_keeps_rollback_container_and_health_checks():
     assert config["logs"]["logs_collected"]["files"]["collect_list"][0]["log_group_name"] == (
         "/mlops/sentiment/ec2/api"
     )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_ec2_deployment_prunes_old_backup_containers_but_keeps_the_two_newest(tmp_path):
+    """Run the real script against a fake `docker` and `curl` and see which containers it removes."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "docker.log"
+    backups = "\n".join(f"sentiment-api-previous-2026010{n}T000000Z" for n in (1, 2, 3, 4))
+    (bin_dir / "docker").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$@" >> "{log}"\n'
+        f'if [ "$1" = ps ]; then printf \'%s\\n\' "{backups}"; fi\n',
+        encoding="utf-8",
+    )
+    run_id = "a" * 32
+    (bin_dir / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        f'case "$*" in *model-info*) echo \'{{"metadata": {{"source_run_id": "{run_id}"}}}}\';; esac\n',
+        encoding="utf-8",
+    )
+    for tool in ("docker", "curl"):
+        (bin_dir / tool).chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/deploy_ec2.sh"), "ghcr.io/bilal-ahmed-7/mlops-sentiment-api:v1", run_id],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, capture_output=True, text=True, timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    removed = [name for call in calls if call.startswith("rm -f ") for name in call.split()[2:]]
+    assert sorted(removed) == [
+        "sentiment-api-previous-20260101T000000Z", "sentiment-api-previous-20260102T000000Z",
+    ]

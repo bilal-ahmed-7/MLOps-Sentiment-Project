@@ -213,6 +213,14 @@ python -m src.monitoring.simulate_traffic --mode drift --n 100 --invalid 5
 python -m src.monitoring.monitor --pushgateway http://localhost:9091          # writes artifacts/drift_report.json
 ```
 
+To start retraining automatically when drift is found, set `AIRFLOW_WEBHOOK_URL`, `AIRFLOW_USER=drift-monitor`
+and `AIRFLOW_PASSWORD` (the value of `AIRFLOW_WEBHOOK_PASSWORD` that the Airflow stack was started with; the
+default is `drift-monitor-local`) and add `--airflow-webhook "$AIRFLOW_WEBHOOK_URL"`. The monitor then POSTs a
+DAG run to Airflow's REST API, which the compose file enables with Basic auth for the `drift-monitor` user
+(role `User`). The DAG is paused when first created, and a run triggered while it is paused stays queued, so
+unpause `sentiment_retraining_orchestrator` once in the Airflow UI. The monitor refuses non-http(s) URLs and
+refuses to send credentials over plain http to any host other than this machine.
+
 Add `--labels <csv with prediction_id,label>` to also report accuracy and F1 against ground truth. Prometheus
 alerts (`monitoring/prometheus/alert_rules.yml`) cover error rate, p95 latency, API down, no model loaded,
 rejected-request rate, input drift, and `DriftMonitorStale` (the Pushgateway keeps the last value forever, so

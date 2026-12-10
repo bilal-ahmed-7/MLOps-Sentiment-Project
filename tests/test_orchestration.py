@@ -83,7 +83,7 @@ def test_mlflow_accepts_the_host_name_that_airflow_and_kfp_use_by_default():
 def test_airflow_init_does_not_hide_a_failed_migration():
     command = _compose("docker-compose.airflow.yml")["services"]["airflow-init"]["command"]
     folded = " ".join(command.split())
-    assert "airflow db migrate && (airflow users create" in folded
+    assert "airflow db migrate && airflow sync-perm && (airflow users create" in folded
 
 
 def test_monitor_runs_without_scikit_learn():
@@ -160,3 +160,26 @@ def test_retraining_dag_only_compiles_and_submits_after_drift(tmp_path, monkeypa
     assert tasks["compile_pipeline"].upstream_task_ids == {"detect_drift"}
     assert tasks["submit_and_wait"].upstream_task_ids == {"compile_pipeline"}
     assert tasks["submit_and_wait"].retries == 0  # a retry would start a second training run
+
+
+def test_airflow_rest_api_accepts_the_basic_auth_the_drift_monitor_sends():
+    env = _compose("docker-compose.airflow.yml")["services"]["airflow-init"]["environment"]
+    assert "airflow.api.auth.backend.basic_auth" in env["AIRFLOW__API__AUTH_BACKENDS"].split(",")
+
+
+def test_drift_monitor_account_is_not_an_admin_and_a_failed_creation_fails_the_init_container():
+    command = " ".join(_compose("docker-compose.airflow.yml")["services"]["airflow-init"]["command"].split())
+    creation = re.search(r"airflow users create --username drift-monitor .*?--email \S+\)", command)
+    assert creation, "the drift-monitor user must be created by airflow-init"
+    assert "--role User" in creation.group(0) and "Admin" not in creation.group(0)
+    assert "airflow users list | grep -qw drift-monitor ||" in command  # idempotent without `|| true`
+    # A fresh database only has the Admin role until sync-perm creates the default ones (found by running it).
+    assert command.index("airflow sync-perm") < command.index("--username drift-monitor")
+
+
+def test_webhook_settings_are_documented_where_users_look_for_them():
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for name in ("AIRFLOW_WEBHOOK_URL", "AIRFLOW_USER", "AIRFLOW_PASSWORD", "AIRFLOW_WEBHOOK_PASSWORD"):
+        assert name in env_example and name in readme
+    assert "sentiment_retraining_orchestrator" in env_example

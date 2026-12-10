@@ -160,7 +160,16 @@ def register_and_gate(run_id: str, val_f1: float, min_f1: float, client: MlflowC
     champion_f1 = get_champion_f1(client, champion)
     for existing in client.search_model_versions(f"name='{MODEL_NAME}'"):
         if existing.tags.get("source_run_id") == run_id:  # re-running must not create duplicates
-            if should_promote(val_f1, champion_f1, min_f1):
+            if existing.tags.get("status") == "rolled_back":
+                # An operator rolled this version back on purpose. Registering the same run again (a
+                # CI re-run, a repeated pipeline step) must not silently undo that; train a new run instead.
+                logger.warning(
+                    "Version %s of run %s was rolled back; not promoting it again. "
+                    "Train a new run to replace the champion.",
+                    existing.version, run_id,
+                )
+                decision = "already_registered_rolled_back"
+            elif should_promote(val_f1, champion_f1, min_f1):
                 promote(client, existing.version)
                 decision = "promoted"
             else:

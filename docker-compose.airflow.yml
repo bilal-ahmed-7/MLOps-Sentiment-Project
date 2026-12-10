@@ -28,6 +28,8 @@ services:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow-local@airflow-db/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+      # Airflow's REST API accepts only browser sessions by default; the drift monitor calls it with Basic auth.
+      AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
       KFP_HOST: ${KFP_HOST:-http://host.docker.internal:8081}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://host.docker.internal:5000}
       PYTHONPATH: /opt/airflow/project
@@ -35,9 +37,15 @@ services:
       - "host.docker.internal:host-gateway"
     # Only the user creation may fail harmlessly (the user already exists). A failed migration must
     # fail this container, so the web server and scheduler never start on an unmigrated database.
+    # The drift monitor gets its own account with the User role (it can trigger DAG runs, not administer Airflow).
+    # A fresh database only has the Admin role until `airflow sync-perm` creates the default roles, so that
+    # runs first. The drift-monitor account is created only when missing, so a real failure still fails this
+    # container. Keep AIRFLOW_WEBHOOK_PASSWORD free of quote characters; it is placed inside single quotes.
     command: >
-      bash -c "airflow db migrate &&
-      (airflow users create --username airflow --password airflow --firstname Local --lastname Admin --role Admin --email airflow@local.invalid || true)"
+      bash -c "airflow db migrate && airflow sync-perm &&
+      (airflow users create --username airflow --password airflow --firstname Local --lastname Admin --role Admin --email airflow@local.invalid || true) &&
+      (airflow users list | grep -qw drift-monitor ||
+      airflow users create --username drift-monitor --password '${AIRFLOW_WEBHOOK_PASSWORD:-drift-monitor-local}' --firstname Drift --lastname Monitor --role User --email drift-monitor@local.invalid)"
     volumes:
       - ./pipelines/airflow/dags:/opt/airflow/dags:ro
       - ./pipelines/kubeflow:/opt/airflow/project/pipelines/kubeflow:ro
