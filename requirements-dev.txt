@@ -1,5 +1,0 @@
-# Everything needed to work on the project: the runtime packages plus tests and linting.
-# pytest and ruff are pinned identically in requirements-ci.txt (enforced by tests/test_requirements_consistency.py).
--r requirements.txt
-pytest==9.2.0
-ruff==0.17.6

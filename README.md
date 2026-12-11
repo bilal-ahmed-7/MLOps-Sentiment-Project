@@ -29,20 +29,28 @@ GitHub Actions CI, and drift-gated retraining orchestrated by Airflow and Kubefl
 ## Repository layout
 
 ```text
-configs/        pipeline_config.yaml (data, labels, split) and model_params.yaml (model, gate, tuning grid)
-data/           raw/ and processed/ (managed by DVC, not committed to Git)
-src/data/       ingestion and Pandera validation
-src/features/   text cleaning (shared by training and serving) and preprocessing
-src/models/     train, evaluate, tune, register (MLflow registry), Hugging Face evaluation and fine-tuning
-src/serving/    Flask API and model loader
-src/monitoring/ prediction log, drift monitor, traffic simulator
-pipelines/      airflow/dags (drift-gated DAG) and kubeflow (components, pipeline definition, run submitter)
-monitoring/     Prometheus config and alert rules, Grafana provisioning and dashboard
-tests/          pytest suite (data, preprocessing, model, MLflow, registry, API, loader, monitoring, orchestration, consistency)
-docker/         Dockerfiles: api, mlflow, airflow (orchestrator) and ml (Kubeflow task image)
-artifacts/      metrics.json and tuning outputs (Git); model.joblib (DVC)
-.github/        CI workflow and a manual deploy placeholder
-requirements*.txt  runtime (full), dev (runtime + pytest + ruff), ci, api image, and orchestration (kfp)
+configs/         pipeline_config.yaml (data, labels, split), model_params.yaml (model, gate, tuning grid), hf_params.yaml
+data/            raw/ and processed/ (managed by DVC, not committed to Git)
+src/data/        ingestion and Pandera validation
+src/features/    text cleaning (shared by training and serving), text features, preprocessing
+src/models/      train, evaluate, tune, register (MLflow registry), Hugging Face evaluation and fine-tuning
+src/serving/     Flask API, BentoML service and the model loader
+src/monitoring/  prediction log, drift monitor, traffic simulator
+feature_store/   Feast repository and the materialization script
+pipelines/       airflow/dags (drift-gated DAG) and kubeflow (components, pipeline definition, run submitter)
+monitoring/      Prometheus config and alert rules, Grafana provisioning and dashboard, CloudWatch agent config
+docker/          Dockerfiles: api, bentoml, mlflow, airflow (orchestrator) and ml (Kubeflow task image)
+k8s/             Kubernetes Deployment and Service for the API
+infra/           AWS: ECS task definition and the two IAM/OIDC CloudFormation templates (ECS/EKS and EC2)
+scripts/         EC2 deployment helpers run through SSM
+requirements/    every pip requirements file (see section 1)
+artifacts/       metrics.json, tuning and Hugging Face reports (Git); model.joblib and hf_finetuned/ (DVC)
+docs/            architecture diagrams and evidence captured from the local Kubernetes and Feast runs
+tests/           pytest suite
+.github/         CI workflow and the manual, approval-gated Deploy workflow
+docker-compose.yml, docker-compose.airflow.yml   local API, MLflow, monitoring stack; local Airflow
+bentofile.yaml, dvc.yaml, dvc.lock, pytest.ini, ruff.toml   tool configuration at the root where the tools expect it
+REPORT.md        final technical report, including the hand-off notes
 ```
 
 ## 1. Setup (Windows PowerShell, Python 3.11)
@@ -50,18 +58,25 @@ requirements*.txt  runtime (full), dev (runtime + pytest + ruff), ci, api image,
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements/dev.txt
 ```
 
-On Linux/macOS activate with `source .venv/bin/activate`. `requirements-dev.txt` is `requirements.txt` plus
-pytest and ruff. `requirements.txt` includes PyTorch from the CPU index; it is not needed for the tests or the
-API. `requirements-ci.txt` is the smaller set used by CI and `requirements-api.txt` is what the API image
-installs.
+On Linux/macOS activate with `source .venv/bin/activate`. All requirements files live in `requirements/`:
 
-Pinning rules (tests check them): scikit-learn, numpy, scipy and joblib are identical in `requirements.txt`,
-`requirements-ci.txt` and `requirements-api.txt` because the saved model is a pickle. pandas and mlflow are
-identical in `requirements.txt` and `requirements-ci.txt`, and the mlflow version equals the server image tag
-in `docker/Dockerfile.mlflow`. pytest and ruff are identical in `requirements-dev.txt` and `requirements-ci.txt`.
+| File | Used for |
+| --- | --- |
+| `base.txt` | the full project (training, tuning, Hugging Face, MLflow, DVC). Includes PyTorch from the CPU index; not needed for the tests or the API |
+| `dev.txt` | `base.txt` plus pytest and ruff: what to install to work on the project |
+| `ci.txt` | the smaller set the CI quality job installs |
+| `api.txt` | the API image (`docker/Dockerfile.api`) |
+| `bentoml.txt` | BentoML serving, installed on top of `api.txt` |
+| `orchestration.txt` | Kubeflow Pipelines SDK, kept apart because its dependencies conflict with Airflow's |
+| `feast.txt` | Feast, kept apart because it needs pandas below 3 |
+
+Pinning rules (tests check them): scikit-learn, numpy, scipy and joblib are identical in `base.txt`, `ci.txt`
+and `api.txt` because the saved model is a pickle. pandas and mlflow are identical in `base.txt` and `ci.txt`, and
+the mlflow version equals the server image tag in `docker/Dockerfile.mlflow`. pytest and ruff are identical in
+`dev.txt` and `ci.txt`.
 Bump a pinned version in all of its files in one commit, then run `dvc repro` if it affects the model.
 
 ## 2. Get the data and the trained model (DVC + DagsHub)
@@ -112,7 +127,7 @@ there, configure DVC credentials as in section 2, then run from the repository r
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt   # torch is unpinned, so the GPU build Colab and Kaggle ship is kept
+python -m pip install -r requirements/base.txt   # torch is unpinned, so the GPU build Colab and Kaggle ship is kept
 dvc pull
 python -m src.models.hf_finetune --smoke  # optional: 1 epoch / 1,000 rows confirms the GPU setup
 python -m src.models.hf_finetune
@@ -381,7 +396,7 @@ Because Feast requires `pandas < 3`, run it in a separate virtual environment:
 
 ```bash
 uv venv .venv-feast --python 3.11
-uv pip install --python .venv-feast/bin/python -r requirements-feast.txt pyyaml pandas
+uv pip install --python .venv-feast/bin/python -r requirements/feast.txt pyyaml pandas
 .venv-feast/bin/python -m feature_store.materialize
 ```
 
@@ -392,7 +407,7 @@ Flask (`src/serving/app.py`) remains the required primary API. As an alternative
 
 ```bash
 uv venv .venv-bentoml --python 3.11
-uv pip install --python .venv-bentoml/bin/python -r requirements-api.txt -r requirements-bentoml.txt
+uv pip install --python .venv-bentoml/bin/python -r requirements/api.txt -r requirements/bentoml.txt
 .venv-bentoml/bin/bentoml serve src.serving.bentoml_service:SentimentService --port 3000
 ```
 

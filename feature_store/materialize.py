@@ -81,7 +81,7 @@ def run_materialization(
     try:
         from feast import FeatureStore
     except ImportError as exc:
-        raise RuntimeError("Feast is not installed; install requirements-feast.txt") from exc
+        raise RuntimeError("Feast is not installed; install requirements/feast.txt") from exc
 
     now = datetime.now(timezone.utc)
     parquet = export_offline_features(

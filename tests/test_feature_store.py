@@ -57,7 +57,7 @@ def _feast_python() -> str | None:
 def test_feast_apply_offline_and_online_retrieval(tmp_path):
     feast_py = _feast_python()
     if not feast_py:
-        pytest.skip("Feast not installed; set FEAST_PYTHON or create .venv-feast with requirements-feast.txt")
+        pytest.skip("Feast not installed; set FEAST_PYTHON or create .venv-feast with requirements/feast.txt")
 
     processed = tmp_path / "processed"
     processed.mkdir()

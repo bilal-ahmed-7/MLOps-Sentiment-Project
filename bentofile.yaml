@@ -16,7 +16,7 @@ include:
   - "artifacts/model.joblib"
   - "artifacts/metrics.json"
 python:
-  requirements_txt: "./requirements-bentoml.txt"
+  requirements_txt: "./requirements/bentoml.txt"
   packages:
     - scikit-learn==1.9.1
     - numpy==2.4.6

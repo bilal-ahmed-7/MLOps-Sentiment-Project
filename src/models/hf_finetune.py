@@ -2,7 +2,7 @@
 
 Use a GPU runtime (Colab or Kaggle) for this workflow::
 
-    python -m pip install -r requirements.txt
+    python -m pip install -r requirements/base.txt
     dvc pull
     python -m src.models.hf_finetune
 
@@ -193,7 +193,7 @@ def main() -> int:
         setup_tracking(params)
         report = train_and_evaluate(cfg, params, hp)
     except ImportError as exc:
-        logger.error("Missing fine-tuning dependency: %s. Run: python -m pip install -r requirements.txt", exc)
+        logger.error("Missing fine-tuning dependency: %s. Run: python -m pip install -r requirements/base.txt", exc)
         return 1
     REPORT_FILE.parent.mkdir(exist_ok=True)
     REPORT_FILE.write_text(json.dumps(report, indent=2), encoding="utf-8")

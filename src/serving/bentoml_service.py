@@ -3,7 +3,7 @@
 Keeps Flask (`src/serving/app.py`) as the primary required API while providing a
 BentoML service (`SentimentService`) with `/health`, `/model-info`, and `/predict`.
 This module remains import-safe when BentoML is not installed in the active environment;
-install `requirements-bentoml.txt` (or use `.venv-bentoml`) to serve with `bentoml serve`.
+install `requirements/bentoml.txt` (or use `.venv-bentoml`) to serve with `bentoml serve`.
 """
 import logging
 from typing import Any

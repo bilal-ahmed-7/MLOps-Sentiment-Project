@@ -9,8 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements-api.txt requirements-bentoml.txt ./
-RUN pip install --no-cache-dir -r requirements-api.txt -r requirements-bentoml.txt
+COPY requirements/api.txt requirements/bentoml.txt requirements/
+RUN pip install --no-cache-dir -r requirements/api.txt -r requirements/bentoml.txt
 
 COPY src/__init__.py src/__init__.py
 COPY src/features/__init__.py src/features/text_cleaning.py src/features/text_features.py src/features/

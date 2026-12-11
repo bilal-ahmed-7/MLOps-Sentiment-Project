@@ -1,8 +1,8 @@
 # ---- Core project dependencies (Python 3.11 recommended) ----
-# Tests and linting (pytest, ruff) live in requirements-dev.txt, which includes this file.
+# Tests and linting (pytest, ruff) live in requirements/dev.txt, which includes this file.
 
-# Model-affecting packages: pinned IDENTICALLY in requirements.txt, requirements-ci.txt and
-# requirements-api.txt (tests/test_requirements_consistency.py enforces this). The saved
+# Model-affecting packages: pinned IDENTICALLY in requirements/base.txt, requirements/ci.txt and
+# requirements/api.txt (tests/test_requirements_consistency.py enforces this). The saved
 # model file (joblib/pickle) is sensitive to these versions.
 scikit-learn==1.9.1
 numpy==2.4.6
@@ -10,7 +10,7 @@ scipy==1.17.1
 joblib==1.6.0
 
 # ---- Other core packages ----
-# pandas and mlflow are pinned identically in requirements-ci.txt. The mlflow client must also match
+# pandas and mlflow are pinned identically in requirements/ci.txt. The mlflow client must also match
 # the server image tag in docker/Dockerfile.mlflow (tests/test_requirements_consistency.py enforces both).
 pandas==3.1.2
 matplotlib
